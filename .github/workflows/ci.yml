@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+      # The stall detector test asserts on wall-clock timings (no stall while idle, a 150 ms
+      # unit measured within 145-400 ms). Shared CI runners get preempted for 90+ ms at random,
+      # so it runs as an informational step instead of gating the PR. Run it locally.
+      - name: cargo test
+        run: cargo test --all-targets -- --skip run_loop_mode_catches_each_stall_and_sleeps_while_idle
+      - name: timing-sensitive tests (informational)
+        continue-on-error: true
+        run: cargo test --bin ztab run_loop_mode_catches_each_stall_and_sleeps_while_idle

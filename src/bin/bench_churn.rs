@@ -70,7 +70,9 @@ fn open_finder(dir: &str) -> Option<u32> {
     let _ = std::fs::create_dir_all(dir);
     let name = std::path::Path::new(dir).file_name()?.to_string_lossy().to_string();
     let _ = Command::new("open").args(["-a", "Finder", dir]).status();
-    wait_for(8.0, || windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name).map(|w| w.wid))
+    wait_for(8.0, || {
+        windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name).map(|w| w.wid)
+    })
 }
 
 fn open_doc(path: &str) -> Option<u32> {
@@ -79,7 +81,12 @@ fn open_doc(path: &str) -> Option<u32> {
     }
     let stem = std::path::Path::new(path).file_stem()?.to_string_lossy().to_string();
     let _ = Command::new("open").args(["-a", "TextEdit", path]).status();
-    wait_for(10.0, || windows::list_windows().into_iter().find(|w| w.app_name == "TextEdit" && w.title.starts_with(&stem)).map(|w| w.wid))
+    wait_for(10.0, || {
+        windows::list_windows()
+            .into_iter()
+            .find(|w| w.app_name == "TextEdit" && w.title.starts_with(&stem))
+            .map(|w| w.wid)
+    })
 }
 
 fn close_finder(dir: &str) {
@@ -131,7 +138,8 @@ fn main() {
     let rounds: usize = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(2);
     let per_round: usize = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(25);
     let _activity = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | objc2_foundation::NSActivityOptions::LatencyCritical,
+        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | objc2_foundation::NSActivityOptions::LatencyCritical,
         &objc2_foundation::NSString::from_str("ZTab memory check"),
     );
     let te_was_running = !pids_of("TextEdit").is_empty();
@@ -148,11 +156,7 @@ fn main() {
         let wb = open_finder(&b);
         pump(1.2);
         for w in [wa, wd, wb] {
-            if w.is_some() {
-                opened += 1
-            } else {
-                failed += 1
-            }
+            if w.is_some() { opened += 1 } else { failed += 1 }
         }
         for c in 0..per_round {
             if c % 10 == 9 {

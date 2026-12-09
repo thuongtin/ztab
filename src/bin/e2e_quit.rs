@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType, CGPoint, CGSize};
-use objc2_core_graphics::{CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton};
+use objc2_core_graphics::{
+    CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton,
+};
 
 fn attr(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     let key = CFString::from_str(name);
@@ -58,10 +60,10 @@ fn find_titled(el: &AXUIElement, wanted: &str, depth: usize) -> Option<CFRetaine
         if title(&c) == wanted {
             return Some(c);
         }
-        if depth > 0 {
-            if let Some(f) = find_titled(&c, wanted, depth - 1) {
-                return Some(f);
-            }
+        if depth > 0
+            && let Some(f) = find_titled(&c, wanted, depth - 1)
+        {
+            return Some(f);
         }
     }
     None

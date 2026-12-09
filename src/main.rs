@@ -31,8 +31,8 @@ mod windows;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::io::Write as _;
-use std::rc::Rc;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,12 +45,14 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel}
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
-    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
+    NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_foundation::{CFAbsoluteTimeGetCurrent, CFRunLoop, CFRunLoopTimer, kCFRunLoopCommonModes};
-use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationName, NSOperationQueue, NSString, NSTimer};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSNotificationName, NSOperationQueue, NSString, NSTimer,
+};
 
 use hotkey::{Binding, Hotkey, HotkeyEvent, HotkeyHandle, Mods, Which};
 use model::{ModelEvent, OwnWindow, Snapshot, WindowModel};
@@ -101,7 +103,8 @@ const SETUP_MENU_TITLE: &str = "Set Up ZTab…";
 /// The Set up window's line, and the Settings window's message, after ZTab turned its login item
 /// on at its first launch, or could not (see `State::first_launch_login`). The Set up line is one
 /// line of the window's width; the Settings message (two lines) adds the error.
-const LOGIN_NOTE_SETUP: &str = "ZTab will also start when you log in. To turn that off: ZTab's menu-bar icon → Settings…";
+const LOGIN_NOTE_SETUP: &str =
+    "ZTab will also start when you log in. To turn that off: ZTab's menu-bar icon → Settings…";
 const LOGIN_NOTE_SETTINGS: &str = "ZTab turned this on at its first launch. Untick it to stop ZTab starting at login.";
 const LOGIN_NOTE_SETUP_FAILED: &str = "ZTab could not turn on start at login; it tries again at its next launch.";
 
@@ -132,9 +135,10 @@ impl LoginNote {
         match self {
             LoginNote::None => (String::new(), MsgKind::Info),
             LoginNote::TurnedOn => (LOGIN_NOTE_SETTINGS.to_string(), MsgKind::Info),
-            LoginNote::Failed(e) => {
-                (format!("ZTab could not turn on start at login by itself ({e}). It tries again at its next launch."), MsgKind::Error)
-            }
+            LoginNote::Failed(e) => (
+                format!("ZTab could not turn on start at login by itself ({e}). It tries again at its next launch."),
+                MsgKind::Error,
+            ),
         }
     }
 }
@@ -259,7 +263,9 @@ fn after_on_main_exact(delay: Duration, f: impl FnOnce() + 'static) {
     });
     let Some(rl) = CFRunLoop::main() else { return };
     // SAFETY: default allocator, a valid block (the timer copies it), a one-shot timer.
-    let timer = unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + delay.as_secs_f64(), 0.0, 0, 0, Some(&block)) };
+    let timer = unsafe {
+        CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + delay.as_secs_f64(), 0.0, 0, 0, Some(&block))
+    };
     let Some(timer) = timer else { return };
     // SAFETY: zero tolerance is valid; kCFRunLoopCommonModes is a valid static.
     unsafe {
@@ -577,11 +583,17 @@ impl State {
     /// model has a window list (with only some apps scanned so far, the switcher already lists
     /// every window from it).
     fn check_usable(&self) {
-        if self.usable_logged.get() || self.hk_handle.get().is_none() || !self.model().is_some_and(|m| m.has_window_list()) {
+        if self.usable_logged.get()
+            || self.hk_handle.get().is_none()
+            || !self.model().is_some_and(|m| m.has_window_list())
+        {
             return;
         }
         self.usable_logged.set(true);
-        log(&format!("first ⌥Tab usable {} ms after process start (tap live, main thread running, window list ready)", since_launch(now_secs())));
+        log(&format!(
+            "first ⌥Tab usable {} ms after process start (tap live, main thread running, window list ready)",
+            since_launch(now_secs())
+        ));
     }
 
     /// Start a switcher session. Returns false if there is nothing to show. `tap_ms`: how long the
@@ -715,7 +727,8 @@ impl State {
         self.capture_for_panel();
         // Panel frame in CG (top-left origin) coordinates, for diagnostics / e2e tests.
         let f = self.switcher.panel().frame();
-        let primary_h = objc2_app_kit::NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
+        let primary_h =
+            objc2_app_kit::NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         let (px, py) = (f.origin.x, primary_h - f.origin.y - f.size.height);
         let centers: Vec<String> = {
             let wins = self.wins.borrow();
@@ -743,11 +756,16 @@ impl State {
         // How long the main thread stays busy after ordering the panel in (the rest of this unit
         // of work, Core Animation's commit with the panel's first draw, anything queued behind),
         // whatever the stall threshold: the panel is on screen at the end of it.
-        let (opened, tap_ms, delay) = (self.opened_at.get(), self.open_tap_ms.get(), self.settings.borrow().show_delay_ms);
+        let (opened, tap_ms, delay) =
+            (self.opened_at.get(), self.open_tap_ms.get(), self.settings.borrow().show_delay_ms);
         sysstate::when_main_idle(t_show, move |busy, longest| {
             let key = opened.map(|t| ms_since(t) + tap_ms.unwrap_or(0.0));
-            let key = key.map(|k| format!(" key_to_settled_ms={k:.1} (after the {delay} ms delay: {:.1})", k - delay as f64)).unwrap_or_default();
-            log(&format!("panel settled: main thread busy {busy:.1} ms after ordering it in (longest unit {longest:.1} ms){key}"));
+            let key = key
+                .map(|k| format!(" key_to_settled_ms={k:.1} (after the {delay} ms delay: {:.1})", k - delay as f64))
+                .unwrap_or_default();
+            log(&format!(
+                "panel settled: main thread busy {busy:.1} ms after ordering it in (longest unit {longest:.1} ms){key}"
+            ));
         });
     }
 
@@ -902,7 +920,8 @@ impl State {
             self.switcher.hide();
             // Captures that landed while it was up (each made off the main thread, by
             // ScreenCaptureKit from the window server: a busy or stopped app is captured too).
-            let landed: Vec<String> = self.session_landed.borrow_mut().drain(..).map(|(w, ms)| format!("{w}@{ms:.0}")).collect();
+            let landed: Vec<String> =
+                self.session_landed.borrow_mut().drain(..).map(|(w, ms)| format!("{w}@{ms:.0}")).collect();
             let c = self.thumbs.stats();
             let (layer_sets, holding) = self.switcher.tree_stats();
             let (rendered, cached, cached_kb, pending) = self.switcher.label_stats();
@@ -1064,21 +1083,23 @@ impl State {
     fn read_activity(&self) {
         self.apply_activity();
         let slot = self.activity_slot.clone();
-        DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(move || {
-            let a = objc2::rc::autoreleasepool(|_| sysstate::activity_now());
-            let decisive = {
-                let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                s.latest = Some(a);
-                s.decisive(&a)
-            };
-            if decisive {
-                DispatchQueue::main().exec_async(|| {
-                    if let Some(st) = state() {
-                        st.apply_activity();
-                    }
-                });
-            }
-        });
+        DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(
+            move || {
+                let a = objc2::rc::autoreleasepool(|_| sysstate::activity_now());
+                let decisive = {
+                    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    s.latest = Some(a);
+                    s.decisive(&a)
+                };
+                if decisive {
+                    DispatchQueue::main().exec_async(|| {
+                        if let Some(st) = state() {
+                            st.apply_activity();
+                        }
+                    });
+                }
+            },
+        );
     }
 
     /// Apply the newest background activity read, if any.
@@ -1119,7 +1140,12 @@ impl State {
     /// Pause or resume background work (thumbnail refresh here, the model's safety-net rescans
     /// and periodic window-list refresh) from the latest activity read and the NSWorkspace state.
     fn update_pause(&self) {
-        let reason = sysstate::pause_reason(&self.activity.get(), self.displays_asleep.get(), self.session_active.get(), self.idle_limit_s.get());
+        let reason = sysstate::pause_reason(
+            &self.activity.get(),
+            self.displays_asleep.get(),
+            self.session_active.get(),
+            self.idle_limit_s.get(),
+        );
         if reason == self.paused.get() {
             return;
         }
@@ -1229,13 +1255,15 @@ impl State {
         for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
             let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
                 if let Some(st) = state() {
-                    log(&format!("{name}"));
+                    log(name);
                     st.read_activity();
                 }
             });
             let name = NSString::from_str(name);
             // SAFETY: valid name, nil object, main queue (the block runs on the main thread).
-            obs.push(unsafe { dnc.addObserverForName_object_queue_usingBlock(Some(&name), None, Some(&queue), &block) });
+            obs.push(unsafe {
+                dnc.addObserverForName_object_queue_usingBlock(Some(&name), None, Some(&queue), &block)
+            });
         }
     }
 
@@ -1261,7 +1289,13 @@ impl State {
                 h.set_bindings(self.settings.borrow().hotkeys);
                 h.set_recording(self.settings_window().is_some_and(|w| w.is_recording()));
                 let when = live
-                    .map(|t| format!(" (tap live {} ms after process start, here {:.1} ms later)", since_launch(unix_of(t)), ms_since(t)))
+                    .map(|t| {
+                        format!(
+                            " (tap live {} ms after process start, here {:.1} ms later)",
+                            since_launch(unix_of(t)),
+                            ms_since(t)
+                        )
+                    })
                     .unwrap_or_default();
                 log(&format!(
                     "hotkey installed ({:?}) on the ztab-tap thread: {} / {}{when}",
@@ -1312,7 +1346,10 @@ impl State {
             return;
         }
         match (&prev, &now) {
-            (None, Some(s)) => log(&format!("secure input on (frontmost: {:?} pid {:?}); Option+Tab is paused by macOS", s.app_name, s.pid)),
+            (None, Some(s)) => log(&format!(
+                "secure input on (frontmost: {:?} pid {:?}); Option+Tab is paused by macOS",
+                s.app_name, s.pid
+            )),
             (Some(_), None) => log("secure input off"),
             (Some(a), Some(b)) if a.app_name != b.app_name && b.app_name.is_some() => {
                 log(&format!("secure input still on (frontmost: {:?} pid {:?})", b.app_name, b.pid))
@@ -1340,7 +1377,8 @@ impl State {
             }
         }
         if let Some(button) = m.item.button(self.mtm) {
-            let img = if secure.is_some() { m.img_secure.as_ref().or(m.img_normal.as_ref()) } else { m.img_normal.as_ref() };
+            let img =
+                if secure.is_some() { m.img_secure.as_ref().or(m.img_normal.as_ref()) } else { m.img_normal.as_ref() };
             if let Some(img) = img {
                 button.setImage(Some(img));
             }
@@ -1367,7 +1405,11 @@ impl State {
         } else {
             "✗ Accessibility: ⌥Tab is off"
         }));
-        sc_item.setTitle(&NSString::from_str(if sc { "✓ Screen Recording" } else { "✗ Screen Recording: no thumbnails" }));
+        sc_item.setTitle(&NSString::from_str(if sc {
+            "✓ Screen Recording"
+        } else {
+            "✗ Screen Recording: no thumbnails"
+        }));
         self.check_secure_input();
     }
 }
@@ -1446,7 +1488,8 @@ impl State {
             let active = NSApplication::sharedApplication(st.mtm).isActive();
             let key = win.window().isKeyWindow();
             log(&format!("settings window: app active={active} key={key}"));
-            if win.window().isVisible() && !(active && key)
+            if win.window().isVisible()
+                && !(active && key)
                 && let Some(w) = st.win_info_of(win.window(), settings_window::WINDOW_TITLE)
             {
                 log("settings window: not frontmost after activate; fronting it through the focuser");
@@ -1493,7 +1536,8 @@ impl State {
             return None;
         }
         let f = w.frame();
-        let primary_h = objc2_app_kit::NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
+        let primary_h =
+            objc2_app_kit::NSScreen::screens(self.mtm).firstObject().map(|s| s.frame().size.height).unwrap_or(0.0);
         Some(WinInfo {
             wid: w.windowNumber() as u32,
             pid: std::process::id() as i32,
@@ -1519,7 +1563,13 @@ impl State {
         m.set_own_windows(
             infos
                 .into_iter()
-                .map(|(w, _)| OwnWindow { wid: w.wid, app_name: w.app_name, title: w.title, bounds: w.bounds, minimized: w.minimized })
+                .map(|(w, _)| OwnWindow {
+                    wid: w.wid,
+                    app_name: w.app_name,
+                    title: w.title,
+                    bounds: w.bounds,
+                    minimized: w.minimized,
+                })
                 .collect(),
             key,
         );
@@ -1543,7 +1593,8 @@ impl State {
                         w.set_message(&msg, MsgKind::Warning);
                     }
                 }
-                if st.login_state.borrow().as_ref() != Some(&ls) && matches!(ls, settings::LoginState::Elsewhere { .. }) {
+                if st.login_state.borrow().as_ref() != Some(&ls) && matches!(ls, settings::LoginState::Elsewhere { .. })
+                {
                     log(&format!("settings: start at login is {}", ls.describe()));
                 }
                 *st.login_state.borrow_mut() = Some(ls);
@@ -1592,7 +1643,9 @@ impl State {
                     match (&r, login_warning(&now)) {
                         (Err(e), _) => w.set_message(&format!("Could not change the login item: {e}"), MsgKind::Error),
                         (Ok(()), Some(msg)) => w.set_message(&msg, MsgKind::Warning),
-                        (Ok(()), None) if now.checked() => w.set_message("ZTab will start when you log in.", MsgKind::Info),
+                        (Ok(()), None) if now.checked() => {
+                            w.set_message("ZTab will start when you log in.", MsgKind::Info)
+                        }
                         (Ok(()), None) => w.set_message("ZTab will not start at login.", MsgKind::Info),
                     }
                 }
@@ -1617,23 +1670,31 @@ impl State {
     fn first_launch_login(&self, prior: settings::PriorRun) {
         let (d, program, ms) = decide_first_launch(&self.paths, &self.settings.borrow(), prior);
         let iso = if self.paths.isolated { " [isolated]" } else { "" };
-        let retry = if self.settings.borrow().login_item_retry { " (again: the last launch could not write the agent)" } else { "" };
+        let retry = if self.settings.borrow().login_item_retry {
+            " (again: the last launch could not write the agent)"
+        } else {
+            ""
+        };
         match &d {
             FirstLaunch::Settled => {
-                log(&format!("login item: settled before (login_item_offered = true){iso}: not changed (checked in {ms:.2} ms)"));
+                log(&format!(
+                    "login item: settled before (login_item_offered = true){iso}: not changed (checked in {ms:.2} ms)"
+                ));
                 return;
             }
             FirstLaunch::NotInstalled(why) => {
-                log(&format!("login item: not turned on by itself: this copy is {why} ({program}; checked in {ms:.2} ms)"));
+                log(&format!(
+                    "login item: not turned on by itself: this copy is {why} ({program}; checked in {ms:.2} ms)"
+                ));
                 return;
             }
             FirstLaunch::RanBefore(signs) => log(&format!(
                 "login item: ZTab ran before for this user{iso} (found {}): left as it is, recording that (checked in {ms:.2} ms)",
                 signs.join(", ")
             )),
-            FirstLaunch::TurnOn => {
-                log(&format!("login item: first launch for this user{iso}: turning start at login on{retry} (checked in {ms:.2} ms)"))
-            }
+            FirstLaunch::TurnOn => log(&format!(
+                "login item: first launch for this user{iso}: turning start at login on{retry} (checked in {ms:.2} ms)"
+            )),
         }
         let paths = self.paths.clone();
         self.writer.run(move || {
@@ -1646,7 +1707,8 @@ impl State {
                 now.describe(),
                 paths.agent_plist.display(),
                 match &a.login {
-                    LoginApplied::TurnedOn if now.checked() => "; ZTab will start when the user logs in (Settings… can turn that off)",
+                    LoginApplied::TurnedOn if now.checked() =>
+                        "; ZTab will start when the user logs in (Settings… can turn that off)",
                     LoginApplied::Failed(_) => "; not turned on: the next launch tries again",
                     _ => "",
                 }
@@ -1683,7 +1745,10 @@ impl State {
             let (text, kind) = note.setup();
             w.set_login_note(text, kind);
             if w.is_visible() {
-                log(&format!("login item: the Set up window's start-at-login line {}", if text.is_empty() { "cleared" } else { "shown" }));
+                log(&format!(
+                    "login item: the Set up window's start-at-login line {}",
+                    if text.is_empty() { "cleared" } else { "shown" }
+                ));
             }
         }
         if note != LoginNote::None
@@ -1701,7 +1766,10 @@ impl State {
             && h.is_recording() != on
         {
             h.set_recording(on);
-            log(&format!("settings: shortcut recorder {}", if on { "capturing (tap passes every key)" } else { "stopped (tap active)" }));
+            log(&format!(
+                "settings: shortcut recorder {}",
+                if on { "capturing (tap passes every key)" } else { "stopped (tap active)" }
+            ));
         }
     }
 
@@ -1712,7 +1780,8 @@ impl State {
             Which::All => cur.hotkeys.same_app,
             Which::SameApp => cur.hotkeys.all,
         };
-        let checked = Binding::from_recorded(code, mods).and_then(|b| hotkey::validate(which, b, other).map(|w| (b, w)));
+        let checked =
+            Binding::from_recorded(code, mods).and_then(|b| hotkey::validate(which, b, other).map(|w| (b, w)));
         match checked {
             Err(msg) => {
                 // Keep capturing: the user tries another combination (or presses Esc).
@@ -1732,7 +1801,10 @@ impl State {
                 win.stop_recording();
                 match warning {
                     Some(w) => win.set_message(&w, MsgKind::Warning),
-                    None => win.set_message(&format!("{} is now the shortcut for {}.", b.label(), which.describe()), MsgKind::Info),
+                    None => win.set_message(
+                        &format!("{} is now the shortcut for {}.", b.label(), which.describe()),
+                        MsgKind::Info,
+                    ),
                 }
             }
         }
@@ -1749,7 +1821,10 @@ impl State {
             SettingsEvent::Login(on) => self.set_login(on),
             SettingsEvent::Recorded(which, code, mods) => self.on_recorded(which, code, mods),
             SettingsEvent::Recording(_, _) => {
-                win.set_message(if win.is_recording() { "Press the new shortcut (Esc cancels)." } else { "" }, MsgKind::Info);
+                win.set_message(
+                    if win.is_recording() { "Press the new shortcut (Esc cancels)." } else { "" },
+                    MsgKind::Info,
+                );
                 self.set_tap_recording(win.is_recording());
             }
             SettingsEvent::Restore => {
@@ -1758,7 +1833,12 @@ impl State {
                 self.apply_settings(s, "restore defaults");
                 win.set_values(&s);
                 win.set_message(
-                    &format!("Defaults restored: {} ms, {} and {}.", s.show_delay_ms, s.hotkeys.all.label(), s.hotkeys.same_app.label()),
+                    &format!(
+                        "Defaults restored: {} ms, {} and {}.",
+                        s.show_delay_ms,
+                        s.hotkeys.all.label(),
+                        s.hotkeys.same_app.label()
+                    ),
                     MsgKind::Info,
                 );
             }
@@ -1823,7 +1903,10 @@ impl State {
             match app {
                 Some(a) => {
                     let ok = a.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
-                    log(&format!("{name} {why}: no window model; activating the app in front before (pid {}): {ok}", a.processIdentifier()));
+                    log(&format!(
+                        "{name} {why}: no window model; activating the app in front before (pid {}): {ok}",
+                        a.processIdentifier()
+                    ));
                 }
                 None => log(&format!("{name} {why}: no window model and no app to give the focus to")),
             }
@@ -1831,7 +1914,11 @@ impl State {
         };
         let snap = m.snapshot();
         let own = std::process::id() as i32;
-        let target = snap.mru.iter().map(|&i| &snap.windows[i]).find(|w| w.pid != own && !w.minimized && !w.hidden_app && w.on_current_space);
+        let target = snap
+            .mru
+            .iter()
+            .map(|&i| &snap.windows[i])
+            .find(|w| w.pid != own && !w.minimized && !w.hidden_app && w.on_current_space);
         match target {
             Some(w) => {
                 log(&format!("{name} {why}: focusing the most recent window wid={} app={}", w.wid, w.app_name));
@@ -1908,7 +1995,10 @@ impl State {
             let me = std::process::id() as i32;
             let p = self.setup_known();
             let mut c = self.setup.borrow_mut();
-            c.prev_front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()).filter(|&p| p != me);
+            c.prev_front = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|a| a.processIdentifier())
+                .filter(|&p| p != me);
             c.last = Some(p);
             c.checked = false;
             drop(c);
@@ -1953,7 +2043,8 @@ impl State {
             let active = NSApplication::sharedApplication(st.mtm).isActive();
             let key = win.window().isKeyWindow();
             log(&format!("setup window ({why}): app active={active} key={key}"));
-            if win.is_visible() && !(active && key)
+            if win.is_visible()
+                && !(active && key)
                 && let Some(w) = st.win_info_of(win.window(), setup_window::WINDOW_TITLE)
             {
                 log("setup window: not frontmost after activate; fronting it through the focuser");
@@ -2008,17 +2099,24 @@ impl State {
                             self.apply_settings(s, "asked macOS for Screen Recording");
                         }
                         // The request APIs talk to tccd and can take a while: never on this thread.
-                        log(&format!("setup: Grant {name}: asking macOS (its dialog lists ZTab and offers Open System Settings)"));
+                        log(&format!(
+                            "setup: Grant {name}: asking macOS (its dialog lists ZTab and offers Open System Settings)"
+                        ));
                         let spawned = std::thread::Builder::new().name("ztab-setup-request".into()).spawn(move || {
                             let t = Instant::now();
                             let granted = match perm {
                                 Perm::Accessibility => setup::request_accessibility(),
                                 Perm::ScreenRecording => setup::request_screen_recording(),
                             };
-                            log(&format!("setup: {name} request returned granted={granted} after {:.1} ms", ms_since(t)));
+                            log(&format!(
+                                "setup: {name} request returned granted={granted} after {:.1} ms",
+                                ms_since(t)
+                            ));
                         });
                         if let Err(e) = spawned {
-                            log(&format!("setup: could not start the request thread: {e}; opening System Settings instead"));
+                            log(&format!(
+                                "setup: could not start the request thread: {e}; opening System Settings instead"
+                            ));
                             setup::open_pane(perm);
                         }
                         win.set_message(
@@ -2064,7 +2162,10 @@ impl State {
                     let c = self.setup.borrow();
                     (c.checked.then_some(c.last).flatten(), c.restarting)
                 };
-                if !restarting && setup::skip_on_close(checked.as_ref()) && !self.settings.borrow().skip_screen_recording {
+                if !restarting
+                    && setup::skip_on_close(checked.as_ref())
+                    && !self.settings.borrow().skip_screen_recording
+                {
                     let s = Settings { skip_screen_recording: true, ..*self.settings.borrow() };
                     self.apply_settings(s, "Set up window closed without Screen Recording (as Skip Thumbnails)");
                 }
@@ -2167,7 +2268,10 @@ impl State {
                         && let Some(w) = st.setup_window().filter(|w| w.is_visible())
                     {
                         log("setup: Accessibility is granted but the tap is not live after 4 s");
-                        w.set_message("Accessibility is on, but ⌥Tab did not start. Click Restart ZTab.", MsgKind::Warning);
+                        w.set_message(
+                            "Accessibility is on, but ⌥Tab did not start. Click Restart ZTab.",
+                            MsgKind::Warning,
+                        );
                     }
                 });
             }
@@ -2194,7 +2298,11 @@ impl State {
             self.refront_setup(&win, "Screen Recording granted");
         } else if ax_flipped {
             win.set_message(
-                if self.hk_handle.get().is_some() { self.ax_works_message(&p) } else { "Accessibility is on: starting ⌥Tab…" },
+                if self.hk_handle.get().is_some() {
+                    self.ax_works_message(&p)
+                } else {
+                    "Accessibility is on: starting ⌥Tab…"
+                },
                 MsgKind::Info,
             );
             self.refront_setup(&win, "Accessibility granted");
@@ -2202,7 +2310,11 @@ impl State {
     }
 
     fn ax_works_message(&self, p: &Polled) -> &'static str {
-        if p.screen() { "Accessibility is on: ⌥Tab works now." } else { "Accessibility is on: ⌥Tab works now. Thumbnails are optional." }
+        if p.screen() {
+            "Accessibility is on: ⌥Tab works now."
+        } else {
+            "Accessibility is on: ⌥Tab works now. Thumbnails are optional."
+        }
     }
 
     /// The tap went live: say so in the Set up window when it is waiting for it.
@@ -2248,7 +2360,8 @@ impl State {
         let (xpc, args) = self.restart_args();
         let exe = std::env::current_exe().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).unwrap_or_default();
         let fallback_exe = Some(std::path::PathBuf::from(&reopen::identity().stable));
-        let w = setup::WedgeRestart { xpc, exe, fallback_exe, args, marker: health::marker_path(), log, flush: flush_log };
+        let w =
+            setup::WedgeRestart { xpc, exe, fallback_exe, args, marker: health::marker_path(), log, flush: flush_log };
         let action = Box::new(move |blocked: Duration| {
             let at = WEDGE_RESTARTED_AT_MS.load(Ordering::SeqCst);
             let ago_s = now_ms().saturating_sub(at) as f64 / 1000.0;
@@ -2294,7 +2407,9 @@ impl State {
         log(&format!("{who}: restarting ZTab ({why}); XPC_SERVICE_NAME={xpc:?}; screen recording seen={screen_seen}"));
         let spawned = std::thread::Builder::new().name("ztab-restart".into()).spawn(move || {
             let uid = unsafe { libc::getuid() };
-            let exe = exe.unwrap_or_else(|| std::env::current_exe().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).unwrap_or_default());
+            let exe = exe.unwrap_or_else(|| {
+                std::env::current_exe().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).unwrap_or_default()
+            });
             let marker = match &health {
                 None => setup::write_marker(&setup::marker_path(), now_secs(), screen_seen),
                 Some(reason) => health::write_marker(&health::marker_path(), now_secs(), reason),
@@ -2381,7 +2496,10 @@ impl State {
             if h.running {
                 h.again = Some(trigger);
                 h.show |= !quiet;
-                log(&format!("health ({trigger:?}): a check is under way; it shows its result{}", if h.show { "" } else { " if something is wrong" }));
+                log(&format!(
+                    "health ({trigger:?}): a check is under way; it shows its result{}",
+                    if h.show { "" } else { " if something is wrong" }
+                ));
                 return;
             }
             h.running = true;
@@ -2395,7 +2513,9 @@ impl State {
         let model = match self.model() {
             None => health::Model::NotStarted,
             Some(m) if m.ready() => health::Model::Ready { windows: m.snapshot().windows.len() },
-            Some(_) => health::Model::Starting { secs: self.model_started_at.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0) },
+            Some(_) => health::Model::Starting {
+                secs: self.model_started_at.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0),
+            },
         };
         let longest_stall_ms = self.stall.borrow().iter().map(|d| d.stalls().1).fold(0.0, f64::max);
         let secure_input = self.secure.borrow().as_ref().map(|s| s.app_name.clone());
@@ -2510,7 +2630,10 @@ impl State {
     /// Carry out a health plan (main thread): log it, start what is not running, then restart,
     /// or show the Set up window or the status.
     fn apply_health(&self, trigger: Trigger, inputs: health::Inputs, plan: health::Plan, ms: f64) {
-        log(&format!("health ({trigger:?}): {} (checked off the main thread in {ms:.0} ms)", health::describe(&inputs)));
+        log(&format!(
+            "health ({trigger:?}): {} (checked off the main thread in {ms:.0} ms)",
+            health::describe(&inputs)
+        ));
         let again = {
             let mut h = self.health.borrow_mut();
             h.running = false;
@@ -2571,7 +2694,9 @@ impl State {
                     screen_ms: 0.0,
                     child_ms: None,
                 });
-                self.restart_for_setup(&format!("opened by hand ({trigger:?}): Screen Recording was granted after launch"));
+                self.restart_for_setup(&format!(
+                    "opened by hand ({trigger:?}): Screen Recording was granted after launch"
+                ));
                 return;
             }
             Some(health::Restart::Tap(why)) => {
@@ -2582,7 +2707,11 @@ impl State {
             Some(health::Restart::Replaced(path)) => {
                 self.show_status(&plan);
                 let why = format!("another ZTab binary was installed at {path}");
-                self.restart_self(&format!("opened by hand ({trigger:?}): {why}"), Some(why), Some(std::path::PathBuf::from(path)));
+                self.restart_self(
+                    &format!("opened by hand ({trigger:?}): {why}"),
+                    Some(why),
+                    Some(std::path::PathBuf::from(path)),
+                );
                 return;
             }
             None => {}
@@ -2777,10 +2906,13 @@ fn current_apple_event() -> Option<AeInfo> {
     // objc2-foundation's generated bindings (gated behind a feature this crate does not enable).
     let class: u32 = unsafe { msg_send![&*ev, eventClass] };
     let id: u32 = unsafe { msg_send![&*ev, eventID] };
-    let param = |k: u32| -> Option<Retained<objc2_foundation::NSAppleEventDescriptor>> { unsafe { msg_send![&*ev, paramDescriptorForKeyword: k] } };
+    let param = |k: u32| -> Option<Retained<objc2_foundation::NSAppleEventDescriptor>> {
+        unsafe { msg_send![&*ev, paramDescriptorForKeyword: k] }
+    };
     let prop = param(KEY_AE_PROP_DATA).map(|d| d.enumCodeValue());
     let marked = |k: u32| prop == Some(k) || param(k).is_some();
-    let login_item = id == AE_OPEN_APPLICATION && (marked(KEY_AE_LAUNCHED_AS_LOGIN_ITEM) || marked(KEY_AE_LAUNCHED_AS_SERVICE_ITEM));
+    let login_item =
+        id == AE_OPEN_APPLICATION && (marked(KEY_AE_LAUNCHED_AS_LOGIN_ITEM) || marked(KEY_AE_LAUNCHED_AS_SERVICE_ITEM));
     Some(AeInfo { class, id, prop, login_item })
 }
 
@@ -2789,7 +2921,8 @@ fn launch_is_default(n: &NSNotification) -> Option<bool> {
     let info = n.userInfo()?;
     // SAFETY: objectForKey: on an NSDictionary with an NSString key; boolValue on the NSNumber it
     // holds for this key.
-    let v: Option<Retained<AnyObject>> = unsafe { msg_send![&*info, objectForKey: objc2_app_kit::NSApplicationLaunchIsDefaultLaunchKey] };
+    let v: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*info, objectForKey: objc2_app_kit::NSApplicationLaunchIsDefaultLaunchKey] };
     v.map(|v| unsafe { msg_send![&*v, boolValue] })
 }
 
@@ -2917,7 +3050,9 @@ fn raise_own_window(wid: u32) {
         let Some(st) = state() else { return };
         let settings = st.settings_window().map(|w| objc2::Message::retain(w.window()));
         let setup = st.setup_window().map(|w| objc2::Message::retain(w.window()));
-        let Some(w) = settings.into_iter().chain(setup).find(|w| w.windowNumber() > 0 && w.windowNumber() as u32 == wid) else {
+        let Some(w) =
+            settings.into_iter().chain(setup).find(|w| w.windowNumber() > 0 && w.windowNumber() as u32 == wid)
+        else {
             return;
         };
         if w.isMiniaturized() {
@@ -3036,7 +3171,13 @@ impl MenuTarget {
     }
 }
 
-fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<Sel>, key: &str, target: &MenuTarget) -> Retained<NSMenuItem> {
+fn menu_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    target: &MenuTarget,
+) -> Retained<NSMenuItem> {
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -3052,7 +3193,10 @@ fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<Sel>, key: &str,
 }
 
 fn symbol(name: &str) -> Option<Retained<NSImage>> {
-    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str("ZTab")));
+    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        Some(&NSString::from_str("ZTab")),
+    );
     match &img {
         Some(i) => i.setTemplate(true),
         None => log(&format!("SF Symbol {name:?} not found")),
@@ -3189,10 +3333,14 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
             FocusStage::Fronted { ok } => log(&format!("focus: wid={} fronted ok={ok} after {ms:.1} ms", w.wid)),
             FocusStage::Superseded => log(&format!("focus: wid={} skipped: a newer switch replaced it", w.wid)),
             FocusStage::Raised(what) => log(&format!("focus: wid={} {what} after {ms:.1} ms", w.wid)),
-            FocusStage::Late => log(&format!("focus: wid={} AX write returned after a newer switch started; checking the newest one", w.wid)),
-            FocusStage::Refront { stale_wid, refronted: true } => {
-                log(&format!("focus: wid={} re-fronted: wid={stale_wid} came out on top after its late AX write ({ms:.1} ms after the switch)", w.wid))
-            }
+            FocusStage::Late => log(&format!(
+                "focus: wid={} AX write returned after a newer switch started; checking the newest one",
+                w.wid
+            )),
+            FocusStage::Refront { stale_wid, refronted: true } => log(&format!(
+                "focus: wid={} re-fronted: wid={stale_wid} came out on top after its late AX write ({ms:.1} ms after the switch)",
+                w.wid
+            )),
             FocusStage::Refront { stale_wid, refronted: false } => {
                 log(&format!("focus: wid={} kept: the late AX write of wid={stale_wid} did not put it on top", w.wid))
             }
@@ -3240,7 +3388,16 @@ fn dump_windows(path: &str) {
     for w in &list {
         out += &format!(
             "wid={} pid={} app={:?} bundle={:?} title={:?} z={} min={} space={} hidden={} bounds={:?}\n",
-            w.wid, w.pid, w.app_name, w.bundle_id, w.title, w.z_index, w.minimized, w.on_current_space, w.hidden_app, w.bounds
+            w.wid,
+            w.pid,
+            w.app_name,
+            w.bundle_id,
+            w.title,
+            w.z_index,
+            w.minimized,
+            w.on_current_space,
+            w.hidden_app,
+            w.bounds
         );
     }
     let _ = std::fs::write(path, out);
@@ -3285,7 +3442,16 @@ fn dump_model(st: &Rc<State>, ready: bool) {
     for (i, w) in s.windows.iter().enumerate() {
         out += &format!(
             "[{i}] wid={} pid={} app={:?} title={:?} z={} min={} space={} hidden={} ax={} bounds={:?}\n",
-            w.wid, w.pid, w.app_name, w.title, w.z_index, w.minimized, w.on_current_space, w.hidden_app, w.has_ax(), w.bounds
+            w.wid,
+            w.pid,
+            w.app_name,
+            w.title,
+            w.z_index,
+            w.minimized,
+            w.on_current_space,
+            w.hidden_app,
+            w.has_ax(),
+            w.bounds
         );
     }
     let _ = std::fs::write(DIAG_PATH.get().map(String::as_str).unwrap_or("/dev/stdout"), out);
@@ -3321,7 +3487,8 @@ struct BenchShow {
 }
 
 /// How the real switcher panel is shown (see `make_state`).
-const PANEL_MODE: BenchVariant = BenchVariant { layers: true, keep: true, per_display: false, rgba8: true, nofill: false };
+const PANEL_MODE: BenchVariant =
+    BenchVariant { layers: true, keep: true, per_display: false, rgba8: true, nofill: false };
 
 /// A way of showing the panel that `--panel-bench` compares.
 #[derive(Clone, Copy, Debug)]
@@ -3351,7 +3518,9 @@ impl BenchVariant {
     }
     fn name(&self) -> String {
         let mut parts = vec![if self.layers { "tree" } else { "draw" }];
-        for (on, n) in [(self.keep, "keep"), (self.per_display, "perdisplay"), (self.rgba8, "rgba8"), (self.nofill, "nofill")] {
+        for (on, n) in
+            [(self.keep, "keep"), (self.per_display, "perdisplay"), (self.rgba8, "rgba8"), (self.nofill, "nofill")]
+        {
             if on {
                 parts.push(n);
             }
@@ -3434,9 +3603,13 @@ fn label_check(phase: u32, mut lines: Vec<String>) {
                     } else {
                         st.switcher.end_warm_up();
                         let lum_of = |pass: &str| {
-                            lines.iter().find(|l| l.contains(&format!("pass={pass} "))).and_then(|l| l.rsplit("text_luminance=").next()?.parse::<f64>().ok())
+                            lines
+                                .iter()
+                                .find(|l| l.contains(&format!("pass={pass} ")))
+                                .and_then(|l| l.rsplit("text_luminance=").next()?.parse::<f64>().ok())
                         };
-                        let ok = matches!((lum_of("light"), lum_of("dark")), (Some(a), Some(b)) if a < 0.35 && b > 0.65);
+                        let ok =
+                            matches!((lum_of("light"), lum_of("dark")), (Some(a), Some(b)) if a < 0.35 && b > 0.65);
                         lines.push(format!("RESULT {}", if ok { "PASS" } else { "FAIL" }));
                         let path = DIAG_PATH.get().cloned().unwrap_or_else(|| "/dev/stdout".into());
                         let _ = std::fs::write(&path, lines.join("\n") + "\n");
@@ -3463,7 +3636,8 @@ fn text_luminance(img: &objc2_core_graphics::CGImage) -> Option<f64> {
     CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(img));
     drop(ctx);
     // The text only: right of the small icon (18 pt + 5 pt gap, at most 2x).
-    let text_px: Vec<&[u8]> = buf.chunks_exact(4).enumerate().filter(|(i, _)| i % w >= 50).map(|(_, p)| p).collect();
+    let text_px: Vec<&[u8]> =
+        buf.as_chunks::<4>().0.iter().enumerate().filter(|(i, _)| i % w >= 50).map(|(_, p)| &p[..]).collect();
     // The most opaque pixels are the text's cores (its colour may be translucent itself).
     let max_a = text_px.iter().map(|p| p[3]).max().unwrap_or(0);
     let (mut sum, mut n) = (0.0, 0usize);
@@ -3504,8 +3678,12 @@ struct Bench {
 fn panel_bench(st: &Rc<State>, _ready: bool) {
     let args: Vec<String> = std::env::args().collect();
     let num = |name: &str, d: u64| arg_value(&args, name).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (rounds, gap_ms, hold_ms, long_gap_s) =
-        (num("--bench-rounds", 3), num("--bench-gap-ms", 700), num("--bench-hold-ms", 300), num("--bench-long-gap-s", 0));
+    let (rounds, gap_ms, hold_ms, long_gap_s) = (
+        num("--bench-rounds", 3),
+        num("--bench-gap-ms", 700),
+        num("--bench-hold-ms", 300),
+        num("--bench-long-gap-s", 0),
+    );
     let variants: Vec<BenchVariant> = arg_value(&args, "--bench-variants")
         .unwrap_or_else(|| "v0,layers,keep,layers+keep,layers+keep+perdisplay".into())
         .split(',')
@@ -3687,9 +3865,15 @@ fn bench_snapshot(bench: Rc<RefCell<Bench>>, png: String) {
             // SAFETY: null proposed rect, no context or hints.
             let cg = unsafe { img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) };
             cg.and_then(|cg| {
-                let rep = objc2_app_kit::NSBitmapImageRep::initWithCGImage(objc2_app_kit::NSBitmapImageRep::alloc(), &cg);
+                let rep =
+                    objc2_app_kit::NSBitmapImageRep::initWithCGImage(objc2_app_kit::NSBitmapImageRep::alloc(), &cg);
                 // SAFETY: empty properties dictionary.
-                unsafe { rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) }
+                unsafe {
+                    rep.representationUsingType_properties(
+                        objc2_app_kit::NSBitmapImageFileType::PNG,
+                        &objc2_foundation::NSDictionary::new(),
+                    )
+                }
             })
             .is_some_and(|d| d.writeToFile_atomically(&NSString::from_str(&png), true))
         });
@@ -3726,7 +3910,13 @@ fn bench_finish(bench: &Rc<RefCell<Bench>>) {
         if v.is_empty() {
             "n=0".to_string()
         } else {
-            format!("n={} median={:.1} p90={:.1} max={:.1}", v.len(), v[v.len() / 2], v[((v.len() - 1) as f64 * 0.9).round() as usize], v[v.len() - 1])
+            format!(
+                "n={} median={:.1} p90={:.1} max={:.1}",
+                v.len(),
+                v[v.len() / 2],
+                v[((v.len() - 1) as f64 * 0.9).round() as usize],
+                v[v.len() - 1]
+            )
         }
     };
     for j in 0..n {
@@ -3908,12 +4098,14 @@ fn main() {
         std::process::exit(first_launch_check(&paths, prior));
     }
 
-    let diag = ["--snapshot", "--dump-model", "--panel-bench", "--label-check"].iter().any(|f| args.iter().any(|a| a == f));
+    let diag =
+        ["--snapshot", "--dump-model", "--panel-bench", "--label-check"].iter().any(|f| args.iter().any(|a| a == f));
     // One ZTab at a time, whatever settings it uses (the diagnostics modes run beside it). A ZTab
     // opened by hand while another runs asks it to check itself and show its status, or replaces
     // it (another binary, or one that does not answer); right after login it asks quietly; one
     // started by launchd or a script just exits (see reopen.rs).
-    let launch_kind = reopen::launch_kind(std::env::var("XPC_SERVICE_NAME").ok().as_deref(), &args, reopen::secs_since_login());
+    let launch_kind =
+        reopen::launch_kind(std::env::var("XPC_SERVICE_NAME").ok().as_deref(), &args, reopen::secs_since_login());
     let mut launch_notes: Vec<String> = Vec::new();
     if !diag {
         let ipc = reopen::Ipc::user();
@@ -3993,7 +4185,11 @@ fn main() {
         app.run();
         return;
     }
-    for (flag, f) in [("--snapshot", snapshot_png as fn(&Rc<State>, bool)), ("--dump-model", dump_model), ("--panel-bench", panel_bench)] {
+    for (flag, f) in [
+        ("--snapshot", snapshot_png as fn(&Rc<State>, bool)),
+        ("--dump-model", dump_model),
+        ("--panel-bench", panel_bench),
+    ] {
         if args.iter().any(|a| a == flag) {
             let path = arg_value(&args, flag).unwrap_or_else(|| "/dev/stdout".into());
             let _ = DIAG_PATH.set(path);
@@ -4006,7 +4202,8 @@ fn main() {
 
     let probe_period: Option<u64> = arg_value(&args, "--stall-period-ms").and_then(|v| v.parse().ok());
     let stall_summary = arg_value(&args, "--stall-summary-s").and_then(|v| v.parse().ok()).unwrap_or(STALL_SUMMARY_S);
-    let stall_threshold = arg_value(&args, "--stall-threshold-ms").and_then(|v| v.parse().ok()).unwrap_or(STALL_THRESHOLD_MS);
+    let stall_threshold =
+        arg_value(&args, "--stall-threshold-ms").and_then(|v| v.parse().ok()).unwrap_or(STALL_THRESHOLD_MS);
     if let Some(s) = arg_value(&args, "--idle-pause-s").and_then(|v| v.parse::<f64>().ok()) {
         st.idle_limit_s.set(s.max(1.0));
     }
@@ -4113,7 +4310,11 @@ fn main() {
         }
         st.refresh_menu();
         st.refresh_secure_ui();
-        log(&format!("status item built in {:.1} ms ({} ms after process start)", ms_since(t), since_launch(now_secs())));
+        log(&format!(
+            "status item built in {:.1} ms ({} ms after process start)",
+            ms_since(t),
+            since_launch(now_secs())
+        ));
     });
     // The capture pipeline (a ScreenCaptureKit content fetch, off the main thread) once the
     // window model has its first window list, so the two do not compete for the window server.
@@ -4215,7 +4416,8 @@ mod tests {
     /// app's (⌥`).
     fn quick_tap(snap: Snapshot, same_app: bool, reverse: bool) -> Option<u32> {
         let active = snap.active_pid;
-        let (w, cur, _) = if same_app { filter_snapshot(snap, |w| Some(w.pid) == active) } else { filter_snapshot(snap, |_| true) };
+        let (w, cur, _) =
+            if same_app { filter_snapshot(snap, |w| Some(w.pid) == active) } else { filter_snapshot(snap, |_| true) };
         initial_selection(cur, w.len(), reverse).map(|i| w[i].wid)
     }
 
@@ -4239,7 +4441,19 @@ mod tests {
         assert_eq!(s.windows.iter().map(|w| w.wid).collect::<Vec<_>>(), vec![1, 2, 5]);
         assert_eq!(initial_selection(Some(1), 3, false).map(|i| s.windows[i].wid), Some(5));
         // Shift: the last window of the list (the least recently used app's last window).
-        assert_eq!(quick_tap(ordered(vec![win(1, 10), win(2, 10), win(5, 20), win(6, 20)], Some(1), &[(5, 9), (2, 8), (6, 7)], Some(10)), false, true), Some(6));
+        assert_eq!(
+            quick_tap(
+                ordered(
+                    vec![win(1, 10), win(2, 10), win(5, 20), win(6, 20)],
+                    Some(1),
+                    &[(5, 9), (2, 8), (6, 7)],
+                    Some(10)
+                ),
+                false,
+                true
+            ),
+            Some(6)
+        );
     }
 
     #[test]
@@ -4254,7 +4468,12 @@ mod tests {
         assert_eq!(quick_tap(s, false, false), Some(2));
         // From a single-window app: the next app is the one whose open window was used most
         // recently (C1), not B, whose most recent window B1 is minimized and whose open B2 is old.
-        let s = ordered(vec![win(1, 10), minimized(win(21, 20)), win(31, 30), win(22, 20)], Some(1), &[(21, 9), (31, 8), (22, 7)], Some(10));
+        let s = ordered(
+            vec![win(1, 10), minimized(win(21, 20)), win(31, 30), win(22, 20)],
+            Some(1),
+            &[(21, 9), (31, 8), (22, 7)],
+            Some(10),
+        );
         assert_eq!(quick_tap(s, false, false), Some(31));
     }
 
@@ -4290,7 +4509,8 @@ mod tests {
         assert_eq!(mru, vec![1, 2, 0]);
         assert_eq!(initial_selection(cur, w.len(), false), Some(2));
         // Filter that drops the current window.
-        let snap = Snapshot { windows: vec![win(10, 1), win(20, 2)], current: Some(0), mru: vec![0, 1], active_pid: Some(2) };
+        let snap =
+            Snapshot { windows: vec![win(10, 1), win(20, 2)], current: Some(0), mru: vec![0, 1], active_pid: Some(2) };
         let (w, cur, mru) = filter_snapshot(snap, |w| w.pid == 2);
         assert_eq!((w.len(), cur, mru), (1, None, vec![0]));
     }

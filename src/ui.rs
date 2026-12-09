@@ -21,16 +21,14 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSColor,
-    NSCompositingOperation, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSImage, NSImageInterpolation, NSImageResizingMode, NSLineBreakMode, NSMutableParagraphStyle,
-    NSPanel, NSParagraphStyleAttributeName, NSPopUpMenuWindowLevel, NSResponder, NSScreen,
-    NSStringDrawingOptions, NSStringNSExtendedStringDrawing, NSStringDrawing, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSColor, NSCompositingOperation, NSEvent, NSFont,
+    NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
+    NSGraphicsContext, NSImage, NSImageInterpolation, NSImageResizingMode, NSLineBreakMode, NSMutableParagraphStyle,
+    NSPanel, NSParagraphStyleAttributeName, NSPopUpMenuWindowLevel, NSResponder, NSScreen, NSStringDrawing,
+    NSStringDrawingOptions, NSStringNSExtendedStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -38,8 +36,7 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGInterpolationQuality,
 };
 use objc2_foundation::{
-    NSAttributedStringKey, NSDictionary, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString,
+    NSAttributedStringKey, NSDictionary, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 
@@ -240,12 +237,7 @@ fn break_rows(items: &[(f64, usize)], th: f64, avail_w: f64) -> Rows {
 /// vertically (down to `MIN_THUMB_H`).
 pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout {
     if items.is_empty() {
-        return Layout {
-            width: 2.0 * PANEL_PAD,
-            height: 2.0 * PANEL_PAD,
-            thumb_h: BASE_THUMB_H,
-            ..Default::default()
-        };
+        return Layout { width: 2.0 * PANEL_PAD, height: 2.0 * PANEL_PAD, thumb_h: BASE_THUMB_H, ..Default::default() };
     }
     let avail_w = (max_w - 2.0 * PANEL_PAD).max(1.0);
     let mut th = BASE_THUMB_H;
@@ -447,7 +439,9 @@ impl LabelCache {
         self.bytes += bytes;
         // Least recently used first; never what the current show uses.
         while self.bytes > LABEL_CACHE_BYTES {
-            let Some(k) = self.map.iter().filter(|(_, e)| e.2 < self.tick).min_by_key(|(_, e)| e.2).map(|(k, _)| k.clone()) else {
+            let Some(k) =
+                self.map.iter().filter(|(_, e)| e.2 < self.tick).min_by_key(|(_, e)| e.2).map(|(k, _)| k.clone())
+            else {
                 break;
             };
             if let Some(e) = self.map.remove(&k) {
@@ -702,9 +696,8 @@ fn text_attrs(
     let c: &AnyObject = color;
     let p: &AnyObject = &para;
     // SAFETY: the attribute-name statics are provided by AppKit.
-    let keys: [&NSAttributedStringKey; 3] = unsafe {
-        [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName]
-    };
+    let keys: [&NSAttributedStringKey; 3] =
+        unsafe { [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName] };
     NSDictionary::from_slices(&keys, &[f, c, p])
 }
 
@@ -713,8 +706,7 @@ fn draw_text(s: &NSString, r: Rect, attrs: &NSDictionary<NSAttributedStringKey, 
     unsafe {
         s.drawWithRect_options_attributes_context(
             r.ns(),
-            NSStringDrawingOptions::UsesLineFragmentOrigin
-                | NSStringDrawingOptions::TruncatesLastVisibleLine,
+            NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::TruncatesLastVisibleLine,
             Some(attrs),
             None,
         )
@@ -740,9 +732,11 @@ fn cg_image_of(img: &NSImage) -> Option<Retained<CGImage>> {
 }
 
 /// The "Minimized" badge (pill and text) as a 2x bitmap, and its size in points. Built once.
-fn badge_image() -> Option<(CFRetained<CGImage>, f64, f64)> {
+type Badge = (CFRetained<CGImage>, f64, f64);
+
+fn badge_image() -> Option<Badge> {
     thread_local! {
-        static BADGE: RefCell<Option<Option<(CFRetained<CGImage>, f64, f64)>>> = const { RefCell::new(None) };
+        static BADGE: RefCell<Option<Option<Badge>>> = const { RefCell::new(None) };
     }
     BADGE.with(|b| {
         b.borrow_mut()
@@ -766,9 +760,15 @@ fn badge_image() -> Option<(CFRetained<CGImage>, f64, f64)> {
                 NSGraphicsContext::saveGraphicsState_class();
                 NSGraphicsContext::setCurrentContext(Some(&gc));
                 NSColor::colorWithWhite_alpha(0.0, 0.62).setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(ns_rect(0.0, 0.0, w, h), h / 2.0, h / 2.0).fill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(ns_rect(0.0, 0.0, w, h), h / 2.0, h / 2.0)
+                    .fill();
                 // SAFETY: attrs is a valid attribute dictionary.
-                unsafe { s.drawInRect_withAttributes(ns_rect(7.0, (h - sz.height) / 2.0, sz.width + 1.0, sz.height), Some(&attrs)) };
+                unsafe {
+                    s.drawInRect_withAttributes(
+                        ns_rect(7.0, (h - sz.height) / 2.0, sz.width + 1.0, sz.height),
+                        Some(&attrs),
+                    )
+                };
                 NSGraphicsContext::restoreGraphicsState_class();
                 Some((CGBitmapContextCreateImage(Some(&ctx))?, w, h))
             })
@@ -788,7 +788,8 @@ fn render_label(key: &LabelKey, color: &CGColor) -> Option<CFRetained<CGImage>> 
     let cs = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }))?;
     let info = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
     // SAFETY: null data lets CG allocate; sizes are positive.
-    let ctx: CFRetained<CGContext> = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), pw, ph, 8, 0, Some(&cs), info)? };
+    let ctx: CFRetained<CGContext> =
+        unsafe { CGBitmapContextCreate(std::ptr::null_mut(), pw, ph, 8, 0, Some(&cs), info)? };
     // Flipped point coordinates, like the view.
     CGContext::translate_ctm(Some(&ctx), 0.0, ph as f64);
     CGContext::scale_ctm(Some(&ctx), scale, -scale);
@@ -800,7 +801,11 @@ fn render_label(key: &LabelKey, color: &CGColor) -> Option<CFRetained<CGImage>> 
         CGContext::translate_ctm(Some(&ctx), 0.0, y + SMALL_ICON);
         CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
         CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::High);
-        CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(SMALL_ICON, SMALL_ICON)), Some(&icon.0));
+        CGContext::draw_image(
+            Some(&ctx),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(SMALL_ICON, SMALL_ICON)),
+            Some(&icon.0),
+        );
         CGContext::restore_g_state(Some(&ctx));
         tx = SMALL_ICON + 5.0;
     }
@@ -808,11 +813,17 @@ fn render_label(key: &LabelKey, color: &CGColor) -> Option<CFRetained<CGImage>> 
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&gc));
     // SAFETY: AppKit-provided font weight constants.
-    let font = NSFont::systemFontOfSize_weight(12.0, unsafe { if key.selected { NSFontWeightMedium } else { NSFontWeightRegular } });
+    let font = NSFont::systemFontOfSize_weight(12.0, unsafe {
+        if key.selected { NSFontWeightMedium } else { NSFontWeightRegular }
+    });
     let line_h = (font.ascender() - font.descender() + font.leading()).ceil();
     let ns_color = NSColor::colorWithCGColor(color).unwrap_or_else(NSColor::blackColor);
     let attrs = text_attrs(&font, &ns_color, true);
-    draw_text(&NSString::from_str(&key.text), Rect::new(tx, ((LABEL_H - line_h) / 2.0).round(), w - tx, line_h), &attrs);
+    draw_text(
+        &NSString::from_str(&key.text),
+        Rect::new(tx, ((LABEL_H - line_h) / 2.0).round(), w - tx, line_h),
+        &attrs,
+    );
     NSGraphicsContext::restoreGraphicsState_class();
     CGBitmapContextCreateImage(Some(&ctx))
 }
@@ -1011,7 +1022,8 @@ impl SwitcherView {
                 thumb.setCornerRadius(6.0);
                 thumb.setMasksToBounds(true);
                 thumb.setBorderWidth(0.5);
-                let tl = TileLayers { placeholder, icon: mk(3.0), thumb, badge: mk(4.0), label: mk(3.0), label_key: None };
+                let tl =
+                    TileLayers { placeholder, icon: mk(3.0), thumb, badge: mk(4.0), label: mk(3.0), label_key: None };
                 if let Some((img, _, _)) = badge_image() {
                     let t: &CFType = &img;
                     // SAFETY: a CGImage is valid layer contents.
@@ -1021,7 +1033,10 @@ impl SwitcherView {
             }
             let tl = &mut tree.tiles[i];
             let area = thumb_area(r, st.layout.thumb_h);
-            let thumb_cg = tile.thumb_cg.clone().or_else(|| tile.thumbnail.as_deref().and_then(|t| cg_image_of(t).map(|c| c.into())));
+            let thumb_cg = tile
+                .thumb_cg
+                .clone()
+                .or_else(|| tile.thumbnail.as_deref().and_then(|t| cg_image_of(t).map(|c| c.into())));
             let content = match (&tile.thumbnail, &thumb_cg) {
                 (Some(img), Some(cg)) => {
                     let fr = thumb_rect(area, img, tile.aspect);
@@ -1078,7 +1093,12 @@ impl SwitcherView {
             // at session open by `prefetch_labels`, so it is normally cached by now). Until a
             // missing one lands, the layer keeps the same title's other rendering (other width or
             // weight) or shows nothing (`take_landed_labels` fills it in).
-            let lr = Rect::new(r.x + TILE_PAD, r.y + TILE_PAD + st.layout.thumb_h + LABEL_GAP, r.w - 2.0 * TILE_PAD, LABEL_H);
+            let lr = Rect::new(
+                r.x + TILE_PAD,
+                r.y + TILE_PAD + st.layout.thumb_h + LABEL_GAP,
+                r.w - 2.0 * TILE_PAD,
+                LABEL_H,
+            );
             let key = label_key(tile, lr.w, scale, i == st.selected, &pal);
             if tl.label_key.as_ref() != Some(&key) {
                 match labels.get(&key) {
@@ -1306,12 +1326,7 @@ impl SwitcherView {
                     rounded(fr, 6.0).fill();
                     if let Some(icon) = &tile.icon {
                         let s = (fr.w.min(fr.h) * 0.56).min(96.0).round();
-                        let ir = Rect::new(
-                            (fr.cx() - s / 2.0).round(),
-                            (fr.cy() - s / 2.0).round(),
-                            s,
-                            s,
-                        );
+                        let ir = Rect::new((fr.cx() - s / 2.0).round(), (fr.cy() - s / 2.0).round(), s, s);
                         draw_image(icon, ir, if tile.minimized { 0.55 } else { 1.0 });
                     }
                     fr
@@ -1333,11 +1348,7 @@ impl SwitcherView {
             let text = if tile.title.trim().is_empty() { &tile.app_name } else { &tile.title };
             let s = NSString::from_str(text);
             let tr = Rect::new(tx, ly + ((LABEL_H - line_h) / 2.0).round(), r.x + r.w - TILE_PAD - tx, line_h);
-            let a = if selected {
-                &sel_attrs
-            } else {
-                &attrs
-            };
+            let a = if selected { &sel_attrs } else { &attrs };
             draw_text(&s, tr, a);
         }
     }
@@ -1697,7 +1708,13 @@ impl Switcher {
 
     /// Replace the app icon of tile `idx` (e.g. once it finished loading off the main thread);
     /// ignored when out of range.
-    pub fn set_icon(&self, idx: usize, icon: Retained<NSImage>, icon_cg: Option<CFRetained<CGImage>>, icon_reps: Vec<CFRetained<CGImage>>) {
+    pub fn set_icon(
+        &self,
+        idx: usize,
+        icon: Retained<NSImage>,
+        icon_cg: Option<CFRetained<CGImage>>,
+        icon_reps: Vec<CFRetained<CGImage>>,
+    ) {
         {
             let st = &mut *self.view.ivars().state.borrow_mut();
             let Some(t) = st.tiles.get_mut(idx) else { return };
@@ -1740,7 +1757,11 @@ impl Switcher {
         let tree = self.view.ivars().tree.borrow();
         let Some(t) = tree.as_ref() else { return (0, 0) };
         // SAFETY: reading the contents property of our own layers.
-        let held = t.tiles.iter().filter(|tl| [&tl.thumb, &tl.icon, &tl.label].iter().any(|l| unsafe { l.contents() }.is_some())).count();
+        let held = t
+            .tiles
+            .iter()
+            .filter(|tl| [&tl.thumb, &tl.icon, &tl.label].iter().any(|l| unsafe { l.contents() }.is_some()))
+            .count();
         (t.tiles.len(), held)
     }
 
@@ -1843,9 +1864,7 @@ impl Switcher {
         self.view.ivars().use_layers.set(tree);
         let Some(rep) = rep else { return false };
         // SAFETY: empty properties dictionary.
-        let data = unsafe {
-            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-        };
+        let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
         match data {
             Some(d) => d.writeToFile_atomically(&NSString::from_str(path), true),
             None => false,

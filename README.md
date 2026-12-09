@@ -1,5 +1,11 @@
 # ZTab
 
+> **This is a fork.** ZTab was written by Dmitry Tsigelnik
+> ([dimazigel/ztab](https://github.com/dimazigel/ztab), MIT License). This fork
+> ([thuongtin/ztab](https://github.com/thuongtin/ztab)) keeps the MIT license and the original
+> copyright notice in [LICENSE](LICENSE); its changes are listed in the pull requests of the fork.
+> Development notes for the fork: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
 A Windows/Linux-style **Alt+Tab window switcher for macOS**, written in Rust (objc2 + AppKit).
 It switches between *windows*, not apps.
 

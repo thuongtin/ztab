@@ -41,10 +41,10 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceApplicationKey,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
-    NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
-    NSWorkspaceDidUnhideApplicationNotification,
+    NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidLaunchApplicationNotification,
+    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidUnhideApplicationNotification,
 };
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFArray, CFRetained, CFRunLoop, CFString, kCFRunLoopDefaultMode};
@@ -136,14 +136,26 @@ const WINDOW_NOTIFICATIONS: [&str; 4] =
 pub enum ModelEvent {
     /// `wid` stopped being the current window (the focused window of the active app). It is still
     /// on screen (not minimized, app not hidden), so it can be captured now.
-    FocusLeft { wid: u32 },
+    FocusLeft {
+        wid: u32,
+    },
     /// `wid` became the current window.
-    Focused { wid: u32 },
-    Minimized { wid: u32 },
-    Destroyed { wid: u32 },
+    Focused {
+        wid: u32,
+    },
+    Minimized {
+        wid: u32,
+    },
+    Destroyed {
+        wid: u32,
+    },
     /// A regular app appeared after the model started (not sent for apps running at start).
-    AppLaunched { pid: i32 },
-    AppTerminated { pid: i32 },
+    AppLaunched {
+        pid: i32,
+    },
+    AppTerminated {
+        pid: i32,
+    },
 }
 
 /// One of ZTab's own windows that the switcher lists like any other (the Settings window, the Set
@@ -177,10 +189,15 @@ pub struct Snapshot {
 }
 
 /// Main-thread handle of the window model. See the module docs.
+type EventSink = Rc<dyn Fn(ModelEvent)>;
+
+/// (wid, pid, on-screen rank, space membership) of a CG row, for diagnostics.
+pub type DebugCgRow = (u32, i32, Option<usize>, (bool, Option<bool>));
+
 pub struct WindowModel {
     shared: Arc<Shared>,
     threads: RefCell<HashMap<i32, AppThread>>,
-    sink: RefCell<Option<Rc<dyn Fn(ModelEvent)>>>,
+    sink: RefCell<Option<EventSink>>,
     observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     poked: RefCell<HashMap<i32, Instant>>,
     /// Windows `snapshot()` asked an app thread to rescan for (see [`Asks`]).
@@ -217,7 +234,10 @@ impl WindowModel {
             pending_apps: Mutex::new(None),
         });
         let s2 = shared.clone();
-        let _ = std::thread::Builder::new().name("ztab-model-bg".into()).stack_size(512 * 1024).spawn(move || bg_thread(s2));
+        let _ = std::thread::Builder::new()
+            .name("ztab-model-bg".into())
+            .stack_size(512 * 1024)
+            .spawn(move || bg_thread(s2));
         let model = Rc::new(WindowModel {
             shared,
             threads: RefCell::new(HashMap::new()),
@@ -276,22 +296,37 @@ impl WindowModel {
                 .iter()
                 .map(|(wid, w)| {
                     let app_changed = st.apps.get(&w.pid).is_some_and(|a| newer(a.hidden_changed_at));
-                    (*wid, KnownWin {
-                        pid: w.pid,
-                        el: w.el.0.clone(),
-                        title: w.title.clone(),
-                        subrole: w.subrole.clone(),
-                        minimized: w.minimized,
-                        cg_stale: newer(w.changed_at) || app_changed,
-                        added_at: w.added_at,
-                    })
+                    (
+                        *wid,
+                        KnownWin {
+                            pid: w.pid,
+                            el: w.el.0.clone(),
+                            title: w.title.clone(),
+                            subrole: w.subrole.clone(),
+                            minimized: w.minimized,
+                            cg_stale: newer(w.changed_at) || app_changed,
+                            added_at: w.added_at,
+                        },
+                    )
                 })
                 .collect();
             let ready: HashSet<i32> = st.apps.iter().filter(|(_, a)| a.ready).map(|(p, _)| *p).collect();
             let active = st.active_pid;
             let afk = active.and_then(|p| st.apps.get(&p)).is_some_and(|a| a.ready && a.focus_known);
-            let last_scan: HashMap<i32, Instant> = st.apps.iter().filter_map(|(p, a)| a.last_scan.map(|t| (*p, t))).collect();
-            (apps, known, ready, st.used.clone(), st.minimized_at(), st.current.map(|c| (c.wid, c.pid)), active, afk, last_scan, st.own_wins.clone())
+            let last_scan: HashMap<i32, Instant> =
+                st.apps.iter().filter_map(|(p, a)| a.last_scan.map(|t| (*p, t))).collect();
+            (
+                apps,
+                known,
+                ready,
+                st.used.clone(),
+                st.minimized_at(),
+                st.current.map(|c| (c.wid, c.pid)),
+                active,
+                afk,
+                last_scan,
+                st.own_wins.clone(),
+            )
         };
         mark("copy");
 
@@ -323,13 +358,33 @@ impl WindowModel {
                     continue;
                 }
                 let space = (!w.minimized, Some(true));
-                cands.push((CgWin { wid: *wid, pid: w.pid, bounds: (0.0, 0.0, 800.0, 600.0), name: None, onscreen_rank: None, all_rank: 0 }, space));
+                cands.push((
+                    CgWin {
+                        wid: *wid,
+                        pid: w.pid,
+                        bounds: (0.0, 0.0, 800.0, 600.0),
+                        name: None,
+                        onscreen_rank: None,
+                        all_rank: 0,
+                    },
+                    space,
+                ));
             }
         }
         let pending = cands.len();
         for r in &cg.rows {
             if apps.contains_key(&r.pid) {
-                cands.push((CgWin { wid: r.wid, pid: r.pid, bounds: r.bounds, name: r.name.clone(), onscreen_rank: r.on_rank, all_rank: r.all_rank }, r.space));
+                cands.push((
+                    CgWin {
+                        wid: r.wid,
+                        pid: r.pid,
+                        bounds: r.bounds,
+                        name: r.name.clone(),
+                        onscreen_rank: r.on_rank,
+                        all_rank: r.all_rank,
+                    },
+                    r.space,
+                ));
             }
         }
         // Apps the model can answer for: first scan done and at least one window known (an empty
@@ -353,7 +408,8 @@ impl WindowModel {
                         // Off screen without being minimized or hidden: only a window on another
                         // Space counts (not e.g. the background tabs of a native tab group).
                         // Unless the CG row predates a de-minimize / unhide: then it is stale.
-                        if !onscreen && !w.minimized && !meta.hidden && !w.cg_stale && (on_cur || on_some != Some(true)) {
+                        if !onscreen && !w.minimized && !meta.hidden && !w.cg_stale && (on_cur || on_some != Some(true))
+                        {
                             continue;
                         }
                         let title = w.title.clone().or_else(|| c.name.clone()).unwrap_or_default();
@@ -377,7 +433,11 @@ impl WindowModel {
                 }
             } else {
                 // CG-only rules (same as `windows::list_windows` without AX).
-                if !onscreen && (on_some != Some(true) || (on_cur && !meta.hidden) || !windows::plausible_offscreen(&c, titles_readable)) {
+                if !onscreen
+                    && (on_some != Some(true)
+                        || (on_cur && !meta.hidden)
+                        || !windows::plausible_offscreen(&c, titles_readable))
+                {
                     continue;
                 }
                 (c.name.clone().unwrap_or_default(), false, onscreen || on_cur, None)
@@ -548,11 +608,18 @@ impl WindowModel {
         let ready = st.apps.values().filter(|a| a.ready).count();
         let token = st.wins.values().filter(|w| !w.in_ax_list).count();
         let minimized = st.wins.values().filter(|w| w.minimized).count();
-        let oldest_scan = st.apps.values().filter_map(|a| a.last_scan.map(|t| now.duration_since(t).as_secs_f64())).fold(0.0, f64::max);
+        let oldest_scan = st
+            .apps
+            .values()
+            .filter_map(|a| a.last_scan.map(|t| now.duration_since(t).as_secs_f64()))
+            .fold(0.0, f64::max);
         let busy: Vec<String> = st
             .apps
             .iter()
-            .filter_map(|(p, a)| a.busy_since.map(|t| format!("{p}:{:.1}s/err{}", now.duration_since(t).as_secs_f64(), a.last_err.unwrap_or(0))))
+            .filter_map(|(p, a)| {
+                a.busy_since
+                    .map(|t| format!("{p}:{:.1}s/err{}", now.duration_since(t).as_secs_f64(), a.last_err.unwrap_or(0)))
+            })
             .collect();
         let not_ready: Vec<i32> = st.apps.iter().filter(|(_, a)| !a.ready).map(|(p, _)| *p).collect();
         let cur = st.current.map(|c| c.wid);
@@ -589,7 +656,7 @@ impl WindowModel {
     /// any Space)).
     #[doc(hidden)]
     #[allow(dead_code)]
-    pub fn debug_cg_rows(&self) -> Vec<(u32, i32, Option<usize>, (bool, Option<bool>))> {
+    pub fn debug_cg_rows(&self) -> Vec<DebugCgRow> {
         self.shared.cg().rows.iter().map(|r| (r.wid, r.pid, r.on_rank, r.space)).collect()
     }
 
@@ -735,7 +802,8 @@ impl WindowModel {
                 }
             });
             // SAFETY: valid name, nil object, main queue (the block runs on the main thread).
-            let token = unsafe { nc.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&queue), &block) };
+            let token =
+                unsafe { nc.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&queue), &block) };
             obs.push(token);
         }
     }
@@ -1011,7 +1079,11 @@ fn app_meta(app: &NSRunningApplication) -> Option<AppMeta> {
     if bundle_id.as_deref() == Some("com.apple.dock") {
         return None;
     }
-    Some(AppMeta { name: app.localizedName().map(|s| s.to_string()).unwrap_or_default(), bundle_id, hidden: app.isHidden() })
+    Some(AppMeta {
+        name: app.localizedName().map(|s| s.to_string()).unwrap_or_default(),
+        bundle_id,
+        hidden: app.isHidden(),
+    })
 }
 
 fn apply_apps_on_main() {
@@ -1332,7 +1404,8 @@ impl State {
 
     /// See [`WindowModel::set_own_windows`].
     fn set_own_windows(&mut self, wins: Vec<OwnWindow>, key: Option<u32>, own_pid: i32) {
-        let gone: Vec<u32> = self.own_wins.iter().map(|o| o.wid).filter(|w| !wins.iter().any(|n| n.wid == *w)).collect();
+        let gone: Vec<u32> =
+            self.own_wins.iter().map(|o| o.wid).filter(|w| !wins.iter().any(|n| n.wid == *w)).collect();
         for old in gone {
             self.used.remove(&old);
             if self.current.is_some_and(|c| c.wid == old) {
@@ -1386,7 +1459,8 @@ impl State {
             return;
         }
         self.apps.remove(&pid);
-        let wids: Vec<u32> = self.wins.iter().filter(|(_, w)| w.pid == pid && w.epoch == epoch_).map(|(w, _)| *w).collect();
+        let wids: Vec<u32> =
+            self.wins.iter().filter(|(_, w)| w.pid == pid && w.epoch == epoch_).map(|(w, _)| *w).collect();
         for w in wids {
             self.remove_win(w);
         }
@@ -1429,13 +1503,17 @@ struct CgRow {
     space: (bool, Option<bool>),
 }
 
+/// A parsed CG window row: (pid, layer, bounds, alpha, name, rank in the full list).
+type CgParsed = (i32, i64, (f64, f64, f64, f64), f64, Option<String>, usize);
+
 /// The background CG snapshot: the full window list, the on-screen order and, for off-screen
 /// windows of `tracked` apps, Space membership (SkyLight, cached per window in `spaces`).
 fn cg_scan_all(spaces: &mut SpaceCache, tracked: Option<&HashSet<i32>>, screen_recording: bool) -> CgList {
     let t = Instant::now();
     let all = windows::cg_window_list(CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements);
-    let on_ids = windows::cg_window_ids(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements);
-    let mut parsed: HashMap<u32, (i32, i64, (f64, f64, f64, f64), f64, Option<String>, usize)> = HashMap::new();
+    let on_ids =
+        windows::cg_window_ids(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements);
+    let mut parsed: HashMap<u32, CgParsed> = HashMap::new();
     for (i, d) in all.iter().enumerate() {
         if let Some((wid, pid, layer, b, alpha, name)) = windows::parse_cg(d) {
             parsed.entry(wid).or_insert((pid, layer, b, alpha, name, i));
@@ -1448,9 +1526,7 @@ fn cg_scan_all(spaces: &mut SpaceCache, tracked: Option<&HashSet<i32>>, screen_r
             parsed.entry(wid).or_insert((pid, layer, b, alpha, name, usize::MAX / 4));
         }
     }
-    let candidate = |p: &(i32, i64, (f64, f64, f64, f64), f64, Option<String>, usize)| {
-        p.1 == 0 && p.2.2 >= windows::MIN_SIZE && p.2.3 >= windows::MIN_SIZE
-    };
+    let candidate = |p: &CgParsed| p.1 == 0 && p.2.2 >= windows::MIN_SIZE && p.2.3 >= windows::MIN_SIZE;
     let mut rows = Vec::new();
     let mut by_wid = HashMap::new();
     for wid in &on_ids {
@@ -1461,10 +1537,18 @@ fn cg_scan_all(spaces: &mut SpaceCache, tracked: Option<&HashSet<i32>>, screen_r
         {
             by_wid.insert(*wid, rows.len());
             let rank = rows.len();
-            rows.push(CgRow { wid: *wid, pid: p.0, bounds: p.2, name: p.4.clone(), on_rank: Some(rank), all_rank: p.5, space: (true, Some(true)) });
+            rows.push(CgRow {
+                wid: *wid,
+                pid: p.0,
+                bounds: p.2,
+                name: p.4.clone(),
+                on_rank: Some(rank),
+                all_rank: p.5,
+                space: (true, Some(true)),
+            });
         }
     }
-    let mut off: Vec<(u32, &(i32, i64, (f64, f64, f64, f64), f64, Option<String>, usize))> =
+    let mut off: Vec<(u32, &CgParsed)> =
         parsed.iter().filter(|(w, p)| candidate(p) && !by_wid.contains_key(*w)).map(|(w, p)| (*w, p)).collect();
     off.sort_by_key(|(_, p)| p.5);
     spaces.begin(&parsed);
@@ -1475,7 +1559,15 @@ fn cg_scan_all(spaces: &mut SpaceCache, tracked: Option<&HashSet<i32>>, screen_r
     }
     let others: HashSet<u32> = parsed.keys().copied().filter(|w| !by_wid.contains_key(w)).collect();
     let at = Instant::now();
-    CgList { started: Some(t), at: Some(at), ms: (at - t).as_secs_f64() * 1000.0, rows, by_wid, others, screen_recording }
+    CgList {
+        started: Some(t),
+        at: Some(at),
+        ms: (at - t).as_secs_f64() * 1000.0,
+        rows,
+        by_wid,
+        others,
+        screen_recording,
+    }
 }
 
 /// State of the background thread between iterations.
@@ -1763,7 +1855,13 @@ impl AppCtl {
 }
 
 fn spawn_app_thread(shared: &Arc<Shared>, pid: i32, epoch_: u64) -> Option<Arc<AppCtl>> {
-    let ctl = Arc::new(AppCtl { pid, epoch: epoch_, stop: AtomicBool::new(false), cmds: Mutex::new(Vec::new()), rl: Mutex::new(None) });
+    let ctl = Arc::new(AppCtl {
+        pid,
+        epoch: epoch_,
+        stop: AtomicBool::new(false),
+        cmds: Mutex::new(Vec::new()),
+        rl: Mutex::new(None),
+    });
     let (s2, c2) = (shared.clone(), ctl.clone());
     std::thread::Builder::new()
         .name(format!("ztab-ax-{pid}"))
@@ -1970,7 +2068,9 @@ impl AppCtx {
         let (mut ok, mut unsupported) = (true, false);
         for n in APP_NOTIFICATIONS {
             // SAFETY: valid observer / element / name; refcon 0 marks app-level notifications.
-            let e = unsafe { self.observer.add_notification(&self.app, &CFString::from_static_str(n), std::ptr::null_mut()) };
+            let e = unsafe {
+                self.observer.add_notification(&self.app, &CFString::from_static_str(n), std::ptr::null_mut())
+            };
             match e {
                 AXError::Success | AXError::NotificationAlreadyRegistered => {}
                 AXError::NotificationUnsupported => unsupported = true,
@@ -1986,7 +2086,9 @@ impl AppCtx {
         let (mut ok, mut unsupported) = (true, false);
         for n in WINDOW_NOTIFICATIONS {
             // SAFETY: valid observer / element / name; the refcon carries the window id.
-            let e = unsafe { self.observer.add_notification(el, &CFString::from_static_str(n), wid as usize as *mut c_void) };
+            let e = unsafe {
+                self.observer.add_notification(el, &CFString::from_static_str(n), wid as usize as *mut c_void)
+            };
             match e {
                 AXError::Success | AXError::NotificationAlreadyRegistered => {}
                 AXError::NotificationUnsupported => unsupported = true,
@@ -2204,7 +2306,10 @@ impl AppCtx {
         };
         let added: HashMap<u32, Instant> = {
             let st = self.shared.lock();
-            known.keys().filter_map(|w| st.wins.get(w).filter(|r| r.epoch == self.epoch).map(|r| (*w, r.added_at))).collect()
+            known
+                .keys()
+                .filter_map(|w| st.wins.get(w).filter(|r| r.epoch == self.epoch).map(|r| (*w, r.added_at)))
+                .collect()
         };
         let cg = self.shared.cg();
         let mut found: Vec<Found> = Vec::new();
@@ -2359,18 +2464,21 @@ impl AppCtx {
                     }
                 }
                 _ => {
-                    s.wins.insert(wid, WinRec {
-                        pid: self.pid,
-                        epoch: self.epoch,
-                        el: SendEl(el),
-                        title: a.title,
-                        subrole: a.subrole,
-                        minimized: a.minimized.unwrap_or(false),
-                        changed_at: None,
-                        min_seq: s.seq,
-                        in_ax_list: in_list,
-                        added_at: Instant::now(),
-                    });
+                    s.wins.insert(
+                        wid,
+                        WinRec {
+                            pid: self.pid,
+                            epoch: self.epoch,
+                            el: SendEl(el),
+                            title: a.title,
+                            subrole: a.subrole,
+                            minimized: a.minimized.unwrap_or(false),
+                            changed_at: None,
+                            min_seq: s.seq,
+                            in_ax_list: in_list,
+                            added_at: Instant::now(),
+                        },
+                    );
                 }
             }
         }
@@ -2422,8 +2530,24 @@ mod tests {
     fn state_with(wins: &[(u32, i32)]) -> State {
         let mut st = State::default();
         for &(wid, pid) in wins {
-            st.apps.entry(pid).or_insert_with(|| AppRec::new(1, &AppMeta { name: String::new(), bundle_id: None, hidden: false }));
-            st.wins.insert(wid, WinRec { pid, epoch: 1, el: el(), title: None, subrole: None, minimized: false, changed_at: None, min_seq: 0, in_ax_list: true, added_at: Instant::now() });
+            st.apps
+                .entry(pid)
+                .or_insert_with(|| AppRec::new(1, &AppMeta { name: String::new(), bundle_id: None, hidden: false }));
+            st.wins.insert(
+                wid,
+                WinRec {
+                    pid,
+                    epoch: 1,
+                    el: el(),
+                    title: None,
+                    subrole: None,
+                    minimized: false,
+                    changed_at: None,
+                    min_seq: 0,
+                    in_ax_list: true,
+                    added_at: Instant::now(),
+                },
+            );
         }
         st
     }
@@ -2523,7 +2647,8 @@ mod tests {
         // target) is the most recent open one, X1, not A2.
         let mut wins = vec![win(1, 1, 0), win(31, 3, 1), win(2, 1, 2)];
         wins[0].minimized = true;
-        let (out, cur, _) = order_mru(wins, None, &HashMap::from([(1, 11), (31, 8), (2, 7)]), &HashMap::from([(1, 12)]));
+        let (out, cur, _) =
+            order_mru(wins, None, &HashMap::from([(1, 11), (31, 8), (2, 7)]), &HashMap::from([(1, 12)]));
         assert_eq!(wids(&out), vec![31, 2, 1]);
         assert_eq!(cur, None);
 
@@ -2570,7 +2695,11 @@ mod tests {
             if !notified_first {
                 assert!(minimize(&mut st, 2, true, true));
             }
-            assert_eq!(order_of(&st, Some(1)), vec![1, 3, 2], "minimized after its last use: last (notified first: {notified_first})");
+            assert_eq!(
+                order_of(&st, Some(1)),
+                vec![1, 3, 2],
+                "minimized after its last use: last (notified first: {notified_first})"
+            );
 
             // ZTab switches to A2 (restoring it), then a quick tap back to A1, both before the
             // de-minimize notification: A2 is still flagged minimized, but used after it was
@@ -2659,7 +2788,11 @@ mod tests {
         assert!(st.used.contains_key(&1), "window 1 was current for 5 s");
         assert!(!st.used.contains_key(&2), "window 2 was current for 20 ms only");
         assert_eq!(st.current.map(|c| c.wid), Some(3));
-        let lefts: Vec<u32> = st.events.iter().filter_map(|e| if let ModelEvent::FocusLeft { wid } = e { Some(*wid) } else { None }).collect();
+        let lefts: Vec<u32> = st
+            .events
+            .iter()
+            .filter_map(|e| if let ModelEvent::FocusLeft { wid } = e { Some(*wid) } else { None })
+            .collect();
         assert_eq!(lefts, vec![1, 2]);
     }
 
@@ -2671,7 +2804,13 @@ mod tests {
         let t0 = Instant::now() - Duration::from_secs(10);
         st.active_pid = Some(10);
         st.set_current_at(Some((1, 10)), false, t0);
-        st.own_wins = vec![OwnWindow { wid: 99, app_name: "ZTab".into(), title: "ZTab Settings".into(), bounds: (0.0, 0.0, 500.0, 360.0), minimized: false }];
+        st.own_wins = vec![OwnWindow {
+            wid: 99,
+            app_name: "ZTab".into(),
+            title: "ZTab Settings".into(),
+            bounds: (0.0, 0.0, 500.0, 360.0),
+            minimized: false,
+        }];
         // ZTab activates while its window is not key (yet): no current window.
         st.activate(own);
         assert_eq!((st.active_pid, st.current.map(|c| c.wid)), (Some(own), None));
@@ -2692,10 +2831,7 @@ mod tests {
         st.activate(10);
         // The switcher's view: with ZTab's window (its only one) current, the quick tap goes to
         // the next app's window 1.
-        let wins = vec![
-            WinInfo { pid: own, ..win(99, own, 0) },
-            win(1, 10, 1),
-        ];
+        let wins = vec![WinInfo { pid: own, ..win(99, own, 0) }, win(1, 10, 1)];
         let used: HashMap<u32, u64> = [(1, 5)].into_iter().collect();
         let cur = pick_current(&wins, Some((99, own)), &used, Some(own), false);
         assert_eq!(cur, Some(0));
@@ -2708,7 +2844,13 @@ mod tests {
     fn two_own_windows_key_moves_between_them_and_a_closed_one_leaves_the_history() {
         let own = std::process::id() as i32;
         let mut st = state_with(&[(1, 10)]);
-        let ow = |wid: u32, title: &str| OwnWindow { wid, app_name: "ZTab".into(), title: title.into(), bounds: (0.0, 0.0, 600.0, 300.0), minimized: false };
+        let ow = |wid: u32, title: &str| OwnWindow {
+            wid,
+            app_name: "ZTab".into(),
+            title: title.into(),
+            bounds: (0.0, 0.0, 600.0, 300.0),
+            minimized: false,
+        };
         st.active_pid = Some(own);
         // The Settings window (98) is key, then the Set up window (99) opens and becomes key.
         st.set_own_windows(vec![ow(98, "ZTab Settings")], Some(98), own);

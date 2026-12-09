@@ -202,7 +202,7 @@ pub fn ax_trusted() -> bool {
 pub fn request_accessibility() -> bool {
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
     let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
-    let dict = CFDictionary::from_slices(&[&*key], &[&*CFBoolean::new(true)]);
+    let dict = CFDictionary::from_slices(&[&*key], &[CFBoolean::new(true)]);
     unsafe { objc2_application_services::AXIsProcessTrustedWithOptions(Some(dict.as_opaque())) }
 }
 
@@ -304,7 +304,8 @@ pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let contents = macos.parent()?;
     let bundle = contents.parent()?;
     let is = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
-    (is(macos, "MacOS") && is(contents, "Contents") && bundle.extension().is_some_and(|e| e == "app")).then(|| bundle.to_path_buf())
+    (is(macos, "MacOS") && is(contents, "Contents") && bundle.extension().is_some_and(|e| e == "app"))
+        .then(|| bundle.to_path_buf())
 }
 
 /// The command a detached helper runs once this process has exited (`Open` / `Exec` plans).
@@ -354,7 +355,11 @@ pub fn spawn_relaunch(plan: &Relaunch) -> Result<String, String> {
             if o.status.success() {
                 Ok(format!("launchctl kickstart -k {target}"))
             } else {
-                Err(format!("launchctl kickstart -k {target}: {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim()))
+                Err(format!(
+                    "launchctl kickstart -k {target}: {} {}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
             }
         }
         _ => {
@@ -564,7 +569,10 @@ mod tests {
         assert_eq!(wedge_target(&old, Some(&stable)), stable, "removed by an upgrade: the opened path");
         std::fs::remove_file(&stable).unwrap();
         assert_eq!(wedge_target(&old, Some(&stable)), old, "no better choice");
-        assert!(is_wedge_reason(&wedge_reason(Duration::from_millis(15400))) && wedge_reason(Duration::from_secs(15)).ends_with("15 s"));
+        assert!(
+            is_wedge_reason(&wedge_reason(Duration::from_millis(15400)))
+                && wedge_reason(Duration::from_secs(15)).ends_with("15 s")
+        );
         assert!(!is_wedge_reason("⌥Tab's keyboard hook does not respond"));
         let _ = std::fs::remove_dir_all(&d);
     }

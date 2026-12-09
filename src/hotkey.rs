@@ -40,8 +40,8 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, O
 use block2::RcBlock;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventMask, CGEventSource, CGEventSourceStateID,
-    CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
+    CGEvent, CGEventField, CGEventFlags, CGEventMask, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,10 +201,11 @@ impl Binding {
         if keycode::is_modifier(code) || code >= 128 {
             return Err("Press a key together with the modifier.".into());
         }
-        let holds: Vec<Hold> = [(mods.option, Hold::Option), (mods.command, Hold::Command), (mods.control, Hold::Control)]
-            .into_iter()
-            .filter_map(|(on, h)| on.then_some(h))
-            .collect();
+        let holds: Vec<Hold> =
+            [(mods.option, Hold::Option), (mods.command, Hold::Command), (mods.control, Hold::Control)]
+                .into_iter()
+                .filter_map(|(on, h)| on.then_some(h))
+                .collect();
         match holds.as_slice() {
             [] if mods.shift => Err("⇧ can't be the hold modifier (it reverses the direction). Use ⌥, ⌘ or ⌃.".into()),
             [] => Err(format!("{} alone would stop you typing it: hold ⌥, ⌘ or ⌃ with the key.", key_name(code))),
@@ -287,7 +288,9 @@ pub fn validate_alone(b: Binding) -> Result<Option<String>, String> {
     }
     let name = key_name(b.key);
     let warning = match (b.hold, b.key) {
-        (Hold::Command, GRAVE) => Some(format!("{} replaces macOS's ⌘` (next window of the app) everywhere.", b.label())),
+        (Hold::Command, GRAVE) => {
+            Some(format!("{} replaces macOS's ⌘` (next window of the app) everywhere.", b.label()))
+        }
         (Hold::Command, SPACE) => Some("⌘Space is Spotlight's shortcut; ZTab will take it over.".to_string()),
         (Hold::Control, SPACE) => Some("⌃Space switches input sources in macOS; ZTab will take it over.".to_string()),
         (Hold::Command, _) if name.chars().count() == 1 && name.chars().all(|c| c.is_ascii_alphanumeric()) => {
@@ -307,23 +310,108 @@ pub fn validate_alone(b: Binding) -> Result<Option<String>, String> {
 /// Name of a virtual keycode on a US keyboard ("Tab", "`", "A", "F18", "←", …).
 pub fn key_name(code: u16) -> String {
     const LETTERS: [(u16, &str); 50] = [
-        (0x00, "A"), (0x01, "S"), (0x02, "D"), (0x03, "F"), (0x04, "H"), (0x05, "G"), (0x06, "Z"), (0x07, "X"),
-        (0x08, "C"), (0x09, "V"), (0x0A, "§"), (0x0B, "B"), (0x0C, "Q"), (0x0D, "W"), (0x0E, "E"), (0x0F, "R"),
-        (0x10, "Y"), (0x11, "T"), (0x12, "1"), (0x13, "2"), (0x14, "3"), (0x15, "4"), (0x16, "6"), (0x17, "5"),
-        (0x18, "="), (0x19, "9"), (0x1A, "7"), (0x1B, "-"), (0x1C, "8"), (0x1D, "0"), (0x1E, "]"), (0x1F, "O"),
-        (0x20, "U"), (0x21, "["), (0x22, "I"), (0x23, "P"), (0x25, "L"), (0x26, "J"), (0x27, "'"), (0x28, "K"),
-        (0x29, ";"), (0x2A, "\\"), (0x2B, ","), (0x2C, "/"), (0x2D, "N"), (0x2E, "M"), (0x2F, "."), (0x32, "`"),
-        (0x24, "Return"), (0x30, "Tab"),
+        (0x00, "A"),
+        (0x01, "S"),
+        (0x02, "D"),
+        (0x03, "F"),
+        (0x04, "H"),
+        (0x05, "G"),
+        (0x06, "Z"),
+        (0x07, "X"),
+        (0x08, "C"),
+        (0x09, "V"),
+        (0x0A, "§"),
+        (0x0B, "B"),
+        (0x0C, "Q"),
+        (0x0D, "W"),
+        (0x0E, "E"),
+        (0x0F, "R"),
+        (0x10, "Y"),
+        (0x11, "T"),
+        (0x12, "1"),
+        (0x13, "2"),
+        (0x14, "3"),
+        (0x15, "4"),
+        (0x16, "6"),
+        (0x17, "5"),
+        (0x18, "="),
+        (0x19, "9"),
+        (0x1A, "7"),
+        (0x1B, "-"),
+        (0x1C, "8"),
+        (0x1D, "0"),
+        (0x1E, "]"),
+        (0x1F, "O"),
+        (0x20, "U"),
+        (0x21, "["),
+        (0x22, "I"),
+        (0x23, "P"),
+        (0x25, "L"),
+        (0x26, "J"),
+        (0x27, "'"),
+        (0x28, "K"),
+        (0x29, ";"),
+        (0x2A, "\\"),
+        (0x2B, ","),
+        (0x2C, "/"),
+        (0x2D, "N"),
+        (0x2E, "M"),
+        (0x2F, "."),
+        (0x32, "`"),
+        (0x24, "Return"),
+        (0x30, "Tab"),
     ];
     const OTHERS: [(u16, &str); 50] = [
-        (0x31, "Space"), (0x33, "⌫"), (0x35, "Esc"), (0x75, "⌦"), (0x73, "Home"), (0x77, "End"), (0x74, "Page Up"),
-        (0x79, "Page Down"), (0x7B, "←"), (0x7C, "→"), (0x7D, "↓"), (0x7E, "↑"), (0x72, "Help"), (0x7A, "F1"),
-        (0x78, "F2"), (0x63, "F3"), (0x76, "F4"), (0x60, "F5"), (0x61, "F6"), (0x62, "F7"), (0x64, "F8"), (0x65, "F9"),
-        (0x6D, "F10"), (0x67, "F11"), (0x6F, "F12"), (0x69, "F13"), (0x6B, "F14"), (0x71, "F15"), (0x6A, "F16"),
-        (0x40, "F17"), (0x4F, "F18"), (0x50, "F19"), (0x5A, "F20"), (0x41, "Keypad ."), (0x43, "Keypad *"),
-        (0x45, "Keypad +"), (0x47, "Clear"), (0x4B, "Keypad /"), (0x4C, "Enter"), (0x4E, "Keypad -"),
-        (0x51, "Keypad ="), (0x52, "Keypad 0"), (0x53, "Keypad 1"), (0x54, "Keypad 2"), (0x55, "Keypad 3"),
-        (0x56, "Keypad 4"), (0x57, "Keypad 5"), (0x58, "Keypad 6"), (0x59, "Keypad 7"), (0x5B, "Keypad 8"),
+        (0x31, "Space"),
+        (0x33, "⌫"),
+        (0x35, "Esc"),
+        (0x75, "⌦"),
+        (0x73, "Home"),
+        (0x77, "End"),
+        (0x74, "Page Up"),
+        (0x79, "Page Down"),
+        (0x7B, "←"),
+        (0x7C, "→"),
+        (0x7D, "↓"),
+        (0x7E, "↑"),
+        (0x72, "Help"),
+        (0x7A, "F1"),
+        (0x78, "F2"),
+        (0x63, "F3"),
+        (0x76, "F4"),
+        (0x60, "F5"),
+        (0x61, "F6"),
+        (0x62, "F7"),
+        (0x64, "F8"),
+        (0x65, "F9"),
+        (0x6D, "F10"),
+        (0x67, "F11"),
+        (0x6F, "F12"),
+        (0x69, "F13"),
+        (0x6B, "F14"),
+        (0x71, "F15"),
+        (0x6A, "F16"),
+        (0x40, "F17"),
+        (0x4F, "F18"),
+        (0x50, "F19"),
+        (0x5A, "F20"),
+        (0x41, "Keypad ."),
+        (0x43, "Keypad *"),
+        (0x45, "Keypad +"),
+        (0x47, "Clear"),
+        (0x4B, "Keypad /"),
+        (0x4C, "Enter"),
+        (0x4E, "Keypad -"),
+        (0x51, "Keypad ="),
+        (0x52, "Keypad 0"),
+        (0x53, "Keypad 1"),
+        (0x54, "Keypad 2"),
+        (0x55, "Keypad 3"),
+        (0x56, "Keypad 4"),
+        (0x57, "Keypad 5"),
+        (0x58, "Keypad 6"),
+        (0x59, "Keypad 7"),
+        (0x5B, "Keypad 8"),
     ];
     if code == 0x5C {
         return "Keypad 9".into();
@@ -815,7 +903,7 @@ impl HotkeyHandle {
             let rl = shared.run_loop.lock().unwrap_or_else(|e| e.into_inner());
             let rl = rl.as_ref()?;
             let block = RcBlock::new(move || {
-                let enabled = shared.tap().is_some_and(|t| CGEvent::tap_is_enabled(t));
+                let enabled = shared.tap().is_some_and(CGEvent::tap_is_enabled);
                 let _ = tx.try_send(enabled);
             });
             // SAFETY: kCFRunLoopCommonModes is a valid static; the block captures a 'static
@@ -840,7 +928,11 @@ impl Hotkey {
     /// must only hand it on: every keyboard event of the session waits for it.
     /// Errs (and `on_result` never runs) when the thread cannot be started. `bindings`: the
     /// shortcuts from the first event on.
-    pub fn spawn(handler: Handler, bindings: Bindings, on_result: impl FnOnce(Result<HotkeyHandle, String>) + Send + 'static) -> Result<(), String> {
+    pub fn spawn(
+        handler: Handler,
+        bindings: Bindings,
+        on_result: impl FnOnce(Result<HotkeyHandle, String>) + Send + 'static,
+    ) -> Result<(), String> {
         let spawned = std::thread::Builder::new().name("ztab-tap".into()).spawn(move || {
             // SAFETY: plain libc call on the current thread.
             unsafe {
@@ -873,10 +965,13 @@ impl Hotkey {
     }
 
     /// Like [`Hotkey::install_with`], trying the given tap locations in order.
-    pub fn install_at(handler: Handler, bindings: Bindings, locations: &[CGEventTapLocation]) -> Result<Hotkey, String> {
-        let mask: CGEventMask = (1 << CGEventType::KeyDown.0)
-            | (1 << CGEventType::KeyUp.0)
-            | (1 << CGEventType::FlagsChanged.0);
+    pub fn install_at(
+        handler: Handler,
+        bindings: Bindings,
+        locations: &[CGEventTapLocation],
+    ) -> Result<Hotkey, String> {
+        let mask: CGEventMask =
+            (1 << CGEventType::KeyDown.0) | (1 << CGEventType::KeyUp.0) | (1 << CGEventType::FlagsChanged.0);
         let shared: &'static Shared = Box::leak(Box::new(Shared {
             state: TapState::with_bindings(bindings),
             tap: AtomicPtr::new(ptr::null_mut()),
@@ -1109,7 +1204,7 @@ mod tests {
         let s = TapState::default();
         decide(&s, KD, keycode::TAB, OPT, false);
         for code in [0x00u16, 0x3F, 0x40, 0x7B, 0x7F] {
-            assert_eq!(decide(&s, KD, code, OPT, false).swallow, true);
+            assert!(decide(&s, KD, code, OPT, false).swallow);
         }
         s.set_open(false);
         for code in [0x00u16, 0x3F, 0x40, 0x7B, 0x7F] {
@@ -1149,7 +1244,10 @@ mod tests {
 
     #[test]
     fn command_hold_session_and_missed_release() {
-        let s = TapState::with_bindings(Bindings { all: Binding { hold: Hold::Command, key: keycode::F19 }, ..Bindings::default() });
+        let s = TapState::with_bindings(Bindings {
+            all: Binding { hold: Hold::Command, key: keycode::F19 },
+            ..Bindings::default()
+        });
         assert_eq!(decide(&s, KD, keycode::F19, CMD, false), d(true, Some(Open { reverse: false })));
         // A key with ⌘ up although no flagsChanged was seen: the release was missed.
         assert_eq!(decide(&s, KD, 0x00, OPT, false), d(true, Some(Commit)));
@@ -1187,7 +1285,10 @@ mod tests {
 
     #[test]
     fn binding_encoding_and_conf_round_trip() {
-        let b = Bindings { all: Binding { hold: Hold::Control, key: keycode::F18 }, same_app: Binding { hold: Hold::Command, key: 0x00 } };
+        let b = Bindings {
+            all: Binding { hold: Hold::Control, key: keycode::F18 },
+            same_app: Binding { hold: Hold::Command, key: 0x00 },
+        };
         assert_eq!(Bindings::decode(b.encode()), b);
         assert_eq!(Bindings::decode(Bindings::default().encode()), Bindings::default());
         // A word with no valid hold falls back to the defaults.
@@ -1227,26 +1328,49 @@ mod tests {
         let def_same = Binding::DEFAULT_SAME_APP;
         assert_eq!(validate(all, Binding::DEFAULT_ALL, def_same), Ok(None));
         assert_eq!(validate(all, Binding { hold: Hold::Control, key: keycode::F18 }, def_same), Ok(None));
-        assert!(validate(all, Binding { hold: Hold::Command, key: keycode::TAB }, def_same).unwrap_err().contains("app switcher"));
+        assert!(
+            validate(all, Binding { hold: Hold::Command, key: keycode::TAB }, def_same)
+                .unwrap_err()
+                .contains("app switcher")
+        );
         assert!(validate(all, Binding { hold: Hold::Option, key: keycode::ESCAPE }, def_same).is_err());
         assert!(validate(all, Binding { hold: Hold::Option, key: keycode::RETURN }, def_same).is_err());
         assert!(validate(all, def_same, def_same).unwrap_err().contains("already"));
         assert!(validate(all, Binding { hold: Hold::Command, key: 0x0C }, def_same).unwrap().is_some(), "⌘Q warns");
-        assert!(validate(all, Binding { hold: Hold::Command, key: keycode::GRAVE }, Binding::DEFAULT_ALL).unwrap().is_some());
-        assert!(validate(Which::SameApp, Binding { hold: Hold::Option, key: 0x00 }, Binding::DEFAULT_ALL).unwrap().is_none());
+        assert!(
+            validate(all, Binding { hold: Hold::Command, key: keycode::GRAVE }, Binding::DEFAULT_ALL)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            validate(Which::SameApp, Binding { hold: Hold::Option, key: 0x00 }, Binding::DEFAULT_ALL)
+                .unwrap()
+                .is_none()
+        );
         // The arrow keys move the selection inside the switcher, with any hold modifier.
         for key in [keycode::LEFT, keycode::RIGHT, keycode::UP, keycode::DOWN] {
             for hold in [Hold::Option, Hold::Command, Hold::Control] {
-                assert!(validate(all, Binding { hold, key }, def_same).unwrap_err().contains("inside the switcher"), "{hold:?} {key:#x}");
+                assert!(
+                    validate(all, Binding { hold, key }, def_same).unwrap_err().contains("inside the switcher"),
+                    "{hold:?} {key:#x}"
+                );
             }
         }
         // ⌘ shortcuts say that they stay out of macOS's ⌘Tab switcher.
-        assert!(validate(all, Binding { hold: Hold::Command, key: keycode::GRAVE }, def_same).unwrap().unwrap().contains("⌘Tab app switcher"));
+        assert!(
+            validate(all, Binding { hold: Hold::Command, key: keycode::GRAVE }, def_same)
+                .unwrap()
+                .unwrap()
+                .contains("⌘Tab app switcher")
+        );
     }
 
     #[test]
     fn command_shortcut_stays_out_of_the_system_app_switcher() {
-        let s = TapState::with_bindings(Bindings { same_app: Binding { hold: Hold::Command, key: keycode::GRAVE }, ..Bindings::default() });
+        let s = TapState::with_bindings(Bindings {
+            same_app: Binding { hold: Hold::Command, key: keycode::GRAVE },
+            ..Bindings::default()
+        });
         // ⌘ down, Tab: macOS's app switcher (the tap passes it).
         assert_eq!(decide(&s, FC, keycode::COMMAND, CMD, false), d(false, None));
         assert_eq!(decide(&s, KD, keycode::TAB, CMD, false), d(false, None));

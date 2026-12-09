@@ -241,7 +241,9 @@ pub fn secs_since_console_login() -> Option<f64> {
                 break;
             }
             let e = &*e;
-            let text = |v: &[libc::c_char]| -> String { v.iter().take_while(|&&c| c != 0).map(|&c| c as u8 as char).collect() };
+            let text = |v: &[libc::c_char]| -> String {
+                v.iter().take_while(|&&c| c != 0).map(|&c| c as u8 as char).collect()
+            };
             if e.ut_type == libc::USER_PROCESS && text(&e.ut_line) == "console" && text(&e.ut_user) == me {
                 let t = e.ut_tv.tv_sec as f64 + e.ut_tv.tv_usec as f64 / 1e6;
                 latest = Some(latest.map_or(t, |l: f64| l.max(t)));
@@ -434,14 +436,21 @@ pub enum Answer {
     Replied(Reply),
     /// The listener answered for a main thread that did not take the request within
     /// [`MAIN_ACK_WAIT`] (wedged).
-    Stalled { pid: Option<i32>, waited_ms: u64 },
+    Stalled {
+        pid: Option<i32>,
+        waited_ms: u64,
+    },
     /// Connected, but no answer in time (the whole process is stopped or hung). `pid`: the
     /// socket's owner (`LOCAL_PEERPID`).
-    NoReply { pid: Option<i32> },
+    NoReply {
+        pid: Option<i32>,
+    },
     /// Nobody listens: a ZTab older than this protocol, or one that is hung or still starting.
     NoListener,
     /// The socket belongs to another user (never acted on).
-    Rejected { uid: u32 },
+    Rejected {
+        uid: u32,
+    },
 }
 
 impl Answer {
@@ -483,9 +492,16 @@ impl Answer {
                 if r.deferred { "; a switcher session is open: its check waits" } else { "" }
             ),
             Answer::Stalled { pid, waited_ms } => {
-                format!("pid {} did not answer: its main thread did not take the request within {waited_ms} ms", pid_str(*pid))
+                format!(
+                    "pid {} did not answer: its main thread did not take the request within {waited_ms} ms",
+                    pid_str(*pid)
+                )
             }
-            Answer::NoReply { pid } => format!("pid {} accepted the connection but did not answer within {} s", pid_str(*pid), ANSWER_WAIT.as_secs()),
+            Answer::NoReply { pid } => format!(
+                "pid {} accepted the connection but did not answer within {} s",
+                pid_str(*pid),
+                ANSWER_WAIT.as_secs()
+            ),
             Answer::NoListener => format!("nobody answers on the socket within {} s", ANSWER_WAIT.as_secs()),
             Answer::Rejected { uid } => format!("the socket belongs to uid {uid}, not this user: ignored"),
         }
@@ -529,7 +545,13 @@ pub enum SecondAction {
 /// launchd or a script: nothing. Opened by hand, or right after login ([`LaunchKind::AtLogin`],
 /// which asks with [`Takeover::No`], so another binary answers `show`): the answer decides, and a
 /// holder that does not answer is replaced either way.
-pub fn decide_second(kind: LaunchKind, answer: &Answer, holder: Option<&Holder>, dry_run: bool, stopped_once: bool) -> SecondAction {
+pub fn decide_second(
+    kind: LaunchKind,
+    answer: &Answer,
+    holder: Option<&Holder>,
+    dry_run: bool,
+    stopped_once: bool,
+) -> SecondAction {
     if !asks(kind) {
         return SecondAction::Quiet;
     }
@@ -555,13 +577,19 @@ pub fn decide_second(kind: LaunchKind, answer: &Answer, holder: Option<&Holder>,
         Answer::NoListener => "it does not answer (a ZTab older than 0.2.4, or one that is hung)",
     };
     let Some(h) = holder else {
-        return SecondAction::Report(format!("{}; could not find the process that holds the instance lock: leaving it", answer.describe()));
+        return SecondAction::Report(format!(
+            "{}; could not find the process that holds the instance lock: leaving it",
+            answer.describe()
+        ));
     };
     if h.age < YOUNG_HOLDER {
         return SecondAction::Wait;
     }
     if stopped_once {
-        return SecondAction::Report(format!("pid {} {unresponsive}, and a ZTab was stopped already: giving up", h.pid));
+        return SecondAction::Report(format!(
+            "pid {} {unresponsive}, and a ZTab was stopped already: giving up",
+            h.pid
+        ));
     }
     let why = format!("pid {} ({}) {unresponsive}", h.pid, h.exe);
     if dry_run {
@@ -626,8 +654,14 @@ fn my_uid() -> u32 {
 
 unsafe extern "C" {
     /// libproc.h: the processes that have `path` open.
-    fn proc_listpidspath(kind: u32, typeinfo: u32, path: *const libc::c_char, pathflags: u32, buffer: *mut libc::c_void, buffersize: libc::c_int)
-    -> libc::c_int;
+    fn proc_listpidspath(
+        kind: u32,
+        typeinfo: u32,
+        path: *const libc::c_char,
+        pathflags: u32,
+        buffer: *mut libc::c_void,
+        buffersize: libc::c_int,
+    ) -> libc::c_int;
 }
 const PROC_UID_ONLY: u32 = 4;
 
@@ -637,7 +671,14 @@ pub fn openers(path: &Path) -> Vec<i32> {
     let mut buf = vec![0i32; 256];
     // SAFETY: valid C string; the buffer holds `buf.len()` ints.
     let n = unsafe {
-        proc_listpidspath(PROC_UID_ONLY, my_uid(), c.as_ptr(), 0, buf.as_mut_ptr().cast(), (buf.len() * size_of::<i32>()) as libc::c_int)
+        proc_listpidspath(
+            PROC_UID_ONLY,
+            my_uid(),
+            c.as_ptr(),
+            0,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * size_of::<i32>()) as libc::c_int,
+        )
     };
     let me = std::process::id() as i32;
     buf.truncate((n.max(0) as usize) / size_of::<i32>());
@@ -708,7 +749,9 @@ pub fn stop_holder(ipc: &Ipc, pid: i32, graceful: bool, dry_run: bool, log: Log)
                         Err(e) => return Some(Stopped::Failed(format!("pid {pid} exited, but the lock: {e}"))),
                     }
                 }
-                return Some(Stopped::LockTakenByOther(format!("pid {pid} exited, but another process took the instance lock")));
+                return Some(Stopped::LockTakenByOther(format!(
+                    "pid {pid} exited, but another process took the instance lock"
+                )));
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -931,7 +974,13 @@ pub fn serve(ipc: &Ipc, handler: Handler, log: Log, quit: Quit) -> Result<(), St
 }
 
 /// [`serve`] with another self-check interval (the self-test).
-pub fn serve_every(ipc: &Ipc, handler: Handler, log: Log, quit: Quit, self_check_every: Duration) -> Result<(), String> {
+pub fn serve_every(
+    ipc: &Ipc,
+    handler: Handler,
+    log: Log,
+    quit: Quit,
+    self_check_every: Duration,
+) -> Result<(), String> {
     let s = Arc::new(Server { ipc: ipc.clone(), handler, log, quit, self_check_every });
     s.bind()?;
     let _ = SERVER.set(s);
@@ -1041,7 +1090,8 @@ impl Server {
         (self.handler)(req.clone(), Responder { slot: slot.clone(), received });
         let (m, cv) = &*slot;
         let g = m.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut g, _) = cv.wait_timeout_while(g, MAIN_ACK_WAIT, |s| s.reply.is_none()).unwrap_or_else(|e| e.into_inner());
+        let (mut g, _) =
+            cv.wait_timeout_while(g, MAIN_ACK_WAIT, |s| s.reply.is_none()).unwrap_or_else(|e| e.into_inner());
         let out = match g.reply.take() {
             Some(r) => r.line(),
             None => {
@@ -1075,7 +1125,10 @@ pub fn check_ipc() -> (LockCheck, SocketCheck) {
 pub fn yield_to_holder(ipc: &Ipc, show: bool, quiet: bool, log: Log) -> Option<i32> {
     let req = Request { takeover: Takeover::No, probe: !show, quiet, ..request_for(identity(), false) };
     let a = ask(ipc, &req, ANSWER_WAIT);
-    log(&format!("reopen: this ZTab lost its instance lock file; asked the one that holds the lock now: {}", a.describe()));
+    log(&format!(
+        "reopen: this ZTab lost its instance lock file; asked the one that holds the lock now: {}",
+        a.describe()
+    ));
     match a {
         // Its own socket (the holder does not listen: ZTab 0.2.3 or older) is no answer.
         Answer::Replied(r) if r.pid != identity().pid => Some(r.pid),
@@ -1092,7 +1145,8 @@ fn peer(s: &UnixStream) -> (Option<u32>, Option<i32>) {
     let mut pid: libc::pid_t = 0;
     let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
     // SAFETY: valid socket; the out buffer is a pid_t of `len` bytes.
-    let ok = unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) } == 0;
+    let ok =
+        unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) } == 0;
     (uid, (ok && pid > 0).then_some(pid))
 }
 
@@ -1214,7 +1268,10 @@ pub fn second_instance(ipc: &Ipc, kind: LaunchKind, dry_run: bool, log: Log) -> 
             "reopen: {} (after {:.0} ms; lock holder {}): {action:?}",
             answer.describe(),
             t.elapsed().as_secs_f64() * 1000.0,
-            holder.as_ref().map(|h| format!("pid {} {} started {:.1} s ago", h.pid, h.exe, h.age.as_secs_f64())).unwrap_or_else(|| "not found".into())
+            holder
+                .as_ref()
+                .map(|h| format!("pid {} {} started {:.1} s ago", h.pid, h.exe, h.age.as_secs_f64()))
+                .unwrap_or_else(|| "not found".into())
         ));
         match action {
             SecondAction::Quiet => return Second::Exit,
@@ -1277,14 +1334,21 @@ fn answer_version(a: &Answer) -> String {
 /// (0: answered or nothing running, 1: it would take over or cannot).
 pub fn reopen_check(ipc: &Ipc) -> i32 {
     let id = identity();
-    println!("this binary: ZTab {} pid {} {} (binid {}; opened as {})", id.version, id.pid, id.exe, id.binid, id.stable);
+    println!(
+        "this binary: ZTab {} pid {} {} (binid {}; opened as {})",
+        id.version, id.pid, id.exe, id.binid, id.stable
+    );
     println!(
         "console login: {} (an argument-free launch or a reopen event within {} s of it is handled quietly: checked and repaired, a window only if something is wrong or was fixed)",
         secs_since_console_login().map(|s| format!("{s:.0} s ago")).unwrap_or_else(|| "not found".into()),
         LOGIN_QUIET.as_secs()
     );
     let open = openers(&ipc.lock);
-    println!("instance lock {}: open in {}", ipc.lock.display(), if open.is_empty() { "no process".to_string() } else { format!("{open:?}") });
+    println!(
+        "instance lock {}: open in {}",
+        ipc.lock.display(),
+        if open.is_empty() { "no process".to_string() } else { format!("{open:?}") }
+    );
     if open.is_empty() && !someone_listens(ipc) {
         println!("no ZTab is running: opening this binary would start it");
         return 0;
@@ -1445,20 +1509,30 @@ fn selftest_wedge_child(dir: &Path, mode: &str) -> ! {
                 xpc: None,
                 exe,
                 fallback_exe: None,
-                args: vec!["--reopen-selftest-server".into(), dir.to_string_lossy().into_owned(), "wedge-restarted".into()],
+                args: vec![
+                    "--reopen-selftest-server".into(),
+                    dir.to_string_lossy().into_owned(),
+                    "wedge-restarted".into(),
+                ],
                 marker,
                 log: child_log,
                 flush: no_flush,
             };
-            let _d = child_detector(Duration::from_millis(500), Box::new(move |blocked| {
-                crate::setup::wedge_restart(&w, blocked, now_unix());
-            }));
+            let _d = child_detector(
+                Duration::from_millis(500),
+                Box::new(move |blocked| {
+                    crate::setup::wedge_restart(&w, blocked, now_unix());
+                }),
+            );
             on_main_after(Duration::from_millis(300), || std::thread::sleep(Duration::from_secs(30)));
             objc2_core_foundation::CFRunLoop::run();
         }
         "wedge-restarted" => {
             let r = crate::health::take_marker(&marker, now_unix());
-            let _ = std::fs::write(dir.join("restarted.txt"), format!("pid={} reason={}\n", std::process::id(), r.unwrap_or_default()));
+            let _ = std::fs::write(
+                dir.join("restarted.txt"),
+                format!("pid={} reason={}\n", std::process::id(), r.unwrap_or_default()),
+            );
         }
         _ => eprintln!("selftest server: unknown mode {mode}"),
     }
@@ -1502,7 +1576,11 @@ pub fn selftest(dir: &Path) -> i32 {
         });
         let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end {
-            let ready = if mode == "nolisten" || mode == "stubborn" { openers(&Ipc::in_dir(&dir).lock).contains(&pid) } else { someone_listens(&Ipc::in_dir(&dir)) };
+            let ready = if mode == "nolisten" || mode == "stubborn" {
+                openers(&Ipc::in_dir(&dir).lock).contains(&pid)
+            } else {
+                someone_listens(&Ipc::in_dir(&dir))
+            };
             if ready {
                 return Some((pid, rx));
             }
@@ -1551,18 +1629,30 @@ pub fn selftest(dir: &Path) -> i32 {
         );
         let holder = old(find_holder(&ipc, Some(pid)));
         let d = decide_second(LaunchKind::ByHand, &a, holder.as_ref(), false, false);
-        check("decision: take over (stop it)", matches!(&d, SecondAction::TakeOver { pid: p, graceful: false, .. } if *p == pid), format!("{d:?}"));
+        check(
+            "decision: take over (stop it)",
+            matches!(&d, SecondAction::TakeOver { pid: p, graceful: false, .. } if *p == pid),
+            format!("{d:?}"),
+        );
         let young = decide_second(LaunchKind::ByHand, &a, find_holder(&ipc, Some(pid)).as_ref(), false, false);
         check("decision for a young holder: wait", young == SecondAction::Wait, format!("{young:?}"));
         let dry = decide_second(LaunchKind::ByHand, &a, holder.as_ref(), true, false);
         check("decision in a dry run: report only", matches!(dry, SecondAction::Report(_)), format!("{dry:?}"));
         let refused = stop_holder(&ipc, pid, false, true, say);
-        check("stop_holder in a dry run refuses", matches!(refused, Stopped::Refused(_)) && proc_info(pid).is_some(), format!("{refused:?}"));
+        check(
+            "stop_holder in a dry run refuses",
+            matches!(refused, Stopped::Refused(_)) && proc_info(pid).is_some(),
+            format!("{refused:?}"),
+        );
         let t = Instant::now();
         let r = stop_holder(&ipc, pid, false, false, say);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let took = matches!(&r, Stopped::Taken { .. });
-        check("stopped holder: ended (SIGTERM, or SIGKILL), the lock is taken", took, format!("{r:?} after {ms:.0} ms"));
+        check(
+            "stopped holder: ended (SIGTERM, or SIGKILL), the lock is taken",
+            took,
+            format!("{r:?} after {ms:.0} ms"),
+        );
         drop(r);
         let _ = rx.recv_timeout(Duration::from_secs(2));
     } else {
@@ -1581,7 +1671,11 @@ pub fn selftest(dir: &Path) -> i32 {
         let d = decide_second(LaunchKind::ByHand, &a, old(find_holder(&ipc, Some(pid))).as_ref(), false, false);
         check("decision: take over", matches!(d, SecondAction::TakeOver { graceful: false, .. }), format!("{d:?}"));
         let r = stop_holder(&ipc, pid, false, false, say);
-        check("wedged holder: SIGTERM ends it, the lock is taken", matches!(&r, Stopped::Taken { how, .. } if how.contains("SIGTERM")), format!("{r:?}"));
+        check(
+            "wedged holder: SIGTERM ends it, the lock is taken",
+            matches!(&r, Stopped::Taken { how, .. } if how.contains("SIGTERM")),
+            format!("{r:?}"),
+        );
         drop(r);
         let _ = rx.recv_timeout(Duration::from_secs(2));
     }
@@ -1590,11 +1684,23 @@ pub fn selftest(dir: &Path) -> i32 {
         let t = Instant::now();
         let a = ask(&ipc, &same, ANSWER_WAIT);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
-        check("no listener: NoListener after ~2 s", a == Answer::NoListener && ms >= 1900.0, format!("{a:?} after {ms:.0} ms"));
+        check(
+            "no listener: NoListener after ~2 s",
+            a == Answer::NoListener && ms >= 1900.0,
+            format!("{a:?} after {ms:.0} ms"),
+        );
         let h = find_holder(&ipc, None);
-        check("no listener: holder found through the lock file", h.as_ref().is_some_and(|h| h.pid == pid), format!("{h:?}"));
+        check(
+            "no listener: holder found through the lock file",
+            h.as_ref().is_some_and(|h| h.pid == pid),
+            format!("{h:?}"),
+        );
         let d = decide_second(LaunchKind::ByHand, &a, old(h).as_ref(), true, false);
-        check("no listener, dry run: would stop it", matches!(&d, SecondAction::Report(s) if s.contains("would stop")), format!("{d:?}"));
+        check(
+            "no listener, dry run: would stop it",
+            matches!(&d, SecondAction::Report(s) if s.contains("would stop")),
+            format!("{d:?}"),
+        );
         let q = decide_second(LaunchKind::Launchd, &a, None, false, false);
         check("started by launchd: quiet", q == SecondAction::Quiet, format!("{q:?}"));
         kill(pid);
@@ -1604,9 +1710,17 @@ pub fn selftest(dir: &Path) -> i32 {
     if let Some((pid, rx)) = spawn("main") {
         let a = ask(&ipc, &other, ANSWER_WAIT);
         let d = decide_second(LaunchKind::ByHand, &a, find_holder(&ipc, Some(pid)).as_ref(), false, false);
-        check("different binary: it quits", matches!(&d, SecondAction::TakeOver { graceful: true, .. }), format!("{a:?} -> {d:?}"));
+        check(
+            "different binary: it quits",
+            matches!(&d, SecondAction::TakeOver { graceful: true, .. }),
+            format!("{a:?} -> {d:?}"),
+        );
         let r = stop_holder(&ipc, pid, true, false, say);
-        check("different binary: the lock is taken without a signal", matches!(&r, Stopped::Taken { how, .. } if how.contains("quit by itself")), format!("{r:?}"));
+        check(
+            "different binary: the lock is taken without a signal",
+            matches!(&r, Stopped::Taken { how, .. } if how.contains("quit by itself")),
+            format!("{r:?}"),
+        );
         drop(r);
         let _ = rx.recv_timeout(Duration::from_secs(2));
     }
@@ -1614,13 +1728,18 @@ pub fn selftest(dir: &Path) -> i32 {
     if let Some((pid, rx)) = spawn("stubborn") {
         let a = ask(&ipc, &same, Duration::from_millis(300));
         let d = decide_second(LaunchKind::ByHand, &a, old(find_holder(&ipc, None)).as_ref(), false, false);
-        check("stubborn holder: decision take over", matches!(&d, SecondAction::TakeOver { pid: p, .. } if *p == pid), format!("{a:?} -> {d:?}"));
+        check(
+            "stubborn holder: decision take over",
+            matches!(&d, SecondAction::TakeOver { pid: p, .. } if *p == pid),
+            format!("{a:?} -> {d:?}"),
+        );
         let t = Instant::now();
         let r = stop_holder(&ipc, pid, false, false, say);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         check(
             "stubborn holder: SIGTERM ignored, SIGKILL after the grace period, the lock is taken",
-            matches!(&r, Stopped::Taken { how, .. } if how.contains("SIGKILL")) && ms >= TERM_GRACE.as_secs_f64() * 1000.0,
+            matches!(&r, Stopped::Taken { how, .. } if how.contains("SIGKILL"))
+                && ms >= TERM_GRACE.as_secs_f64() * 1000.0,
             format!("{r:?} after {ms:.0} ms"),
         );
         drop(r);
@@ -1631,7 +1750,11 @@ pub fn selftest(dir: &Path) -> i32 {
     if let Ok(mut c) = std::process::Command::new("/bin/sleep").arg("30").spawn() {
         let pid = c.id() as i32;
         let r = stop_holder(&ipc, pid, false, false, say);
-        check("stop_holder refuses a process that is not a ZTab holding the lock", matches!(r, Stopped::Refused(_)) && proc_info(pid).is_some(), format!("{r:?}"));
+        check(
+            "stop_holder refuses a process that is not a ZTab holding the lock",
+            matches!(r, Stopped::Refused(_)) && proc_info(pid).is_some(),
+            format!("{r:?}"),
+        );
         let _ = c.kill();
         let _ = c.wait();
     }
@@ -1639,10 +1762,18 @@ pub fn selftest(dir: &Path) -> i32 {
     //    stays (and checks); a holder that does not answer is replaced all the same.
     if let Some((pid, rx)) = spawn("main") {
         let login = request_for_kind(&me, LaunchKind::AtLogin, false);
-        check("login request: quiet, never makes another binary quit", login.quiet && login.takeover == Takeover::No, format!("{login:?}"));
+        check(
+            "login request: quiet, never makes another binary quit",
+            login.quiet && login.takeover == Takeover::No,
+            format!("{login:?}"),
+        );
         let a = ask(&ipc, &login, ANSWER_WAIT);
         let d = decide_second(LaunchKind::AtLogin, &a, find_holder(&ipc, Some(pid)).as_ref(), false, false);
-        check("right after login, same binary: it checks (quietly); exit", matches!(&a, Answer::Replied(r) if r.status == Status::Show) && d == SecondAction::Shown, format!("{a:?} -> {d:?}"));
+        check(
+            "right after login, same binary: it checks (quietly); exit",
+            matches!(&a, Answer::Replied(r) if r.status == Status::Show) && d == SecondAction::Shown,
+            format!("{a:?} -> {d:?}"),
+        );
         let other_login = Request { binid: "0:0:0:0.0".into(), version: "9.9.9".into(), ..login.clone() };
         let a = ask(&ipc, &other_login, ANSWER_WAIT);
         std::thread::sleep(Duration::from_millis(400));
@@ -1656,7 +1787,11 @@ pub fn selftest(dir: &Path) -> i32 {
         unsafe { libc::kill(pid, libc::SIGSTOP) };
         let a = ask(&ipc, &login, ANSWER_WAIT);
         let d = decide_second(LaunchKind::AtLogin, &a, old(find_holder(&ipc, Some(pid))).as_ref(), false, false);
-        check("right after login, a stopped holder: take over", matches!(&d, SecondAction::TakeOver { pid: p, graceful: false, .. } if *p == pid), format!("{a:?} -> {d:?}"));
+        check(
+            "right after login, a stopped holder: take over",
+            matches!(&d, SecondAction::TakeOver { pid: p, graceful: false, .. } if *p == pid),
+            format!("{a:?} -> {d:?}"),
+        );
         kill(pid);
         let _ = rx.recv_timeout(Duration::from_secs(2));
     }
@@ -1676,7 +1811,8 @@ pub fn selftest(dir: &Path) -> i32 {
             let log = std::fs::read_to_string(dir.join("child-main-fast.log")).unwrap_or_default();
             check(
                 "lock file taken by another ZTab: the old one quits, the socket stays the new one's",
-                quit && ino.is_some() && ino == ino_after
+                quit && ino.is_some()
+                    && ino == ino_after
                     && matches!(&answered, Answer::Replied(r) if r.pid == new_pid)
                     && log.contains(&format!("pid {new_pid}) holds the instance lock now and answers")),
                 format!(
@@ -1711,13 +1847,21 @@ pub fn selftest(dir: &Path) -> i32 {
         });
         Some((pid, rx))
     };
-    for f in ["wedge-fired.txt", "wedge-stop-fired.txt", "restarted.txt", "health-restart", "child-wedge-stop.log", "child-wedge-restart.log"] {
+    for f in [
+        "wedge-fired.txt",
+        "wedge-stop-fired.txt",
+        "restarted.txt",
+        "health-restart",
+        "child-wedge-stop.log",
+        "child-wedge-restart.log",
+    ] {
         let _ = std::fs::remove_file(dir.join(f));
     }
     if let Some((pid, rx)) = start("wedge-fire") {
         let ended = rx.recv_timeout(Duration::from_secs(12)).is_ok();
         let fired = std::fs::read_to_string(dir.join("wedge-fired.txt")).unwrap_or_default();
-        let ms: Vec<u64> = fired.lines().filter_map(|l| l.strip_prefix("fired after ")?.strip_suffix(" ms")?.parse().ok()).collect();
+        let ms: Vec<u64> =
+            fired.lines().filter_map(|l| l.strip_prefix("fired after ")?.strip_suffix(" ms")?.parse().ok()).collect();
         check(
             "stall watchdog: fires once while the main thread is stuck (1 s, confirmed 0.5 s later)",
             ended && ms.len() == 1 && (1400..2600).contains(&ms[0]),
@@ -1738,7 +1882,9 @@ pub fn selftest(dir: &Path) -> i32 {
         check(
             "stall watchdog: no restart for a process stopped for 3 s mid-unit and continued",
             !fired,
-            format!("child {pid} fired={fired}; the watcher saw a long unit after SIGCONT {late} time(s) (0: both stops fell between units)"),
+            format!(
+                "child {pid} fired={fired}; the watcher saw a long unit after SIGCONT {late} time(s) (0: both stops fell between units)"
+            ),
         );
         kill(pid);
         let _ = rx.recv_timeout(Duration::from_secs(2));
@@ -1755,7 +1901,8 @@ pub fn selftest(dir: &Path) -> i32 {
             std::thread::sleep(Duration::from_millis(100));
         }
         let log = std::fs::read_to_string(dir.join("child-wedge-restart.log")).unwrap_or_default();
-        let new_pid: Option<i32> = restarted.strip_prefix("pid=").and_then(|r| r.split_whitespace().next()?.parse().ok());
+        let new_pid: Option<i32> =
+            restarted.strip_prefix("pid=").and_then(|r| r.split_whitespace().next()?.parse().ok());
         check(
             "stall watchdog: the real restart ends the stuck process off its main thread and starts it again with the marker",
             ended
@@ -1763,7 +1910,11 @@ pub fn selftest(dir: &Path) -> i32 {
                 && restarted.contains(&format!("reason={}", crate::setup::WEDGE_REASON))
                 && log.contains("wedge: the main thread has been stuck")
                 && log.contains("helper pid"),
-            format!("child {pid} ended={ended}; restarted: {:?}; child log: {:?}", restarted.trim(), log.lines().filter(|l| l.contains("wedge")).collect::<Vec<_>>()),
+            format!(
+                "child {pid} ended={ended}; restarted: {:?}; child log: {:?}",
+                restarted.trim(),
+                log.lines().filter(|l| l.contains("wedge")).collect::<Vec<_>>()
+            ),
         );
         if proc_info(pid).is_some() {
             kill(pid);
@@ -1810,12 +1961,19 @@ mod tests {
         assert_eq!(launch_kind(None, &s(&["ztab", "--background"]), day), LaunchKind::Scripted);
         assert_eq!(launch_kind(None, &s(&["ztab", "--takeover-dry-run"]), day), LaunchKind::ByHand);
         assert_eq!(launch_kind(None, &s(&["ztab", "--inject-health", "tap"]), day), LaunchKind::ByHand);
-        assert_eq!(launch_kind(None, &s(&["ztab", "--settings-dir", "/tmp/x", "--opened-by-hand"]), day), LaunchKind::ByHand);
+        assert_eq!(
+            launch_kind(None, &s(&["ztab", "--settings-dir", "/tmp/x", "--opened-by-hand"]), day),
+            LaunchKind::ByHand
+        );
         // Right after login, an argument-free launch may be a login item: AtLogin (it still asks,
         // quietly). The window is short.
         assert_eq!(LOGIN_QUIET, Duration::from_secs(30));
         assert_eq!(launch_kind(Some("application.dev.ztab.app.1.2"), &s(&["ztab"]), Some(10.0)), LaunchKind::AtLogin);
-        assert_eq!(launch_kind(None, &s(&["ztab", "--just-logged-in"]), Some(0.5)), LaunchKind::AtLogin, "the test flag is not an argument of its own");
+        assert_eq!(
+            launch_kind(None, &s(&["ztab", "--just-logged-in"]), Some(0.5)),
+            LaunchKind::AtLogin,
+            "the test flag is not an argument of its own"
+        );
         assert_eq!(launch_kind(None, &s(&["ztab"]), Some(40.0)), LaunchKind::ByHand, "40 s after login it is the user");
         assert_eq!(launch_kind(None, &s(&["ztab"]), Some(LOGIN_QUIET.as_secs_f64() + 1.0)), LaunchKind::ByHand);
         assert_eq!(launch_kind(None, &s(&["ztab", "--opened-by-hand"]), Some(10.0)), LaunchKind::ByHand);
@@ -1834,7 +1992,9 @@ mod tests {
     fn launchd_and_scripts_never_ask_or_take_over() {
         for kind in [LaunchKind::Launchd, LaunchKind::Scripted] {
             assert!(!asks(kind));
-            for a in [reply(Status::Show), reply(Status::Quitting), Answer::NoListener, Answer::NoReply { pid: Some(42) }] {
+            for a in
+                [reply(Status::Show), reply(Status::Quitting), Answer::NoListener, Answer::NoReply { pid: Some(42) }]
+            {
                 assert_eq!(decide_second(kind, &a, Some(&holder(60)), false, false), SecondAction::Quiet);
             }
         }
@@ -1843,7 +2003,13 @@ mod tests {
     #[test]
     fn right_after_login_it_asks_quietly_and_replaces_only_an_unresponsive_holder() {
         assert!(asks(LaunchKind::AtLogin) && asks(LaunchKind::ByHand));
-        let id = Identity { pid: 1, exe: "/a".into(), binid: "1:2:3:4.5".into(), version: "0.2.4".into(), stable: "/a".into() };
+        let id = Identity {
+            pid: 1,
+            exe: "/a".into(),
+            binid: "1:2:3:4.5".into(),
+            version: "0.2.4".into(),
+            stable: "/a".into(),
+        };
         let req = request_for_kind(&id, LaunchKind::AtLogin, false);
         assert!(req.quiet && req.takeover == Takeover::No && !req.probe, "{req:?}");
         assert_eq!(request_for_kind(&id, LaunchKind::AtLogin, true).takeover, Takeover::DryRun);
@@ -1851,10 +2017,15 @@ mod tests {
         assert!(!by_hand.quiet && by_hand.takeover == Takeover::Yes, "{by_hand:?}");
         // Another binary asked with Takeover::No stays and checks: `show`.
         assert_eq!(server_status("9:9:9:9.9", &req), Status::Show);
-        assert_eq!(decide_second(LaunchKind::AtLogin, &reply(Status::Show), Some(&holder(60)), false, false), SecondAction::Shown);
+        assert_eq!(
+            decide_second(LaunchKind::AtLogin, &reply(Status::Show), Some(&holder(60)), false, false),
+            SecondAction::Shown
+        );
         // A holder that does not answer is replaced, as when opened by hand (a hung ZTab right
         // after login is exactly when the user opens it).
-        for a in [Answer::NoListener, Answer::NoReply { pid: Some(42) }, Answer::Stalled { pid: Some(42), waited_ms: 1500 }] {
+        for a in
+            [Answer::NoListener, Answer::NoReply { pid: Some(42) }, Answer::Stalled { pid: Some(42), waited_ms: 1500 }]
+        {
             let d = decide_second(LaunchKind::AtLogin, &a, Some(&holder(60)), false, false);
             assert!(matches!(d, SecondAction::TakeOver { pid: 42, graceful: false, .. }), "{a:?} -> {d:?}");
             assert_eq!(decide_second(LaunchKind::AtLogin, &a, Some(&holder(1)), false, false), SecondAction::Wait);
@@ -1874,9 +2045,15 @@ mod tests {
 
     #[test]
     fn answered_same_binary_shows_and_exits() {
-        assert_eq!(decide_second(LaunchKind::ByHand, &reply(Status::Show), Some(&holder(60)), false, false), SecondAction::Shown);
+        assert_eq!(
+            decide_second(LaunchKind::ByHand, &reply(Status::Show), Some(&holder(60)), false, false),
+            SecondAction::Shown
+        );
         // Whatever the holder's age.
-        assert_eq!(decide_second(LaunchKind::ByHand, &reply(Status::Show), Some(&holder(0)), false, false), SecondAction::Shown);
+        assert_eq!(
+            decide_second(LaunchKind::ByHand, &reply(Status::Show), Some(&holder(0)), false, false),
+            SecondAction::Shown
+        );
     }
 
     #[test]
@@ -1891,10 +2068,16 @@ mod tests {
 
     #[test]
     fn no_answer_stops_an_old_holder_and_waits_for_a_young_one() {
-        for a in [Answer::NoListener, Answer::NoReply { pid: Some(42) }, Answer::Stalled { pid: Some(42), waited_ms: 1500 }] {
+        for a in
+            [Answer::NoListener, Answer::NoReply { pid: Some(42) }, Answer::Stalled { pid: Some(42), waited_ms: 1500 }]
+        {
             let d = decide_second(LaunchKind::ByHand, &a, Some(&holder(60)), false, false);
             assert!(matches!(d, SecondAction::TakeOver { pid: 42, graceful: false, .. }), "{a:?} -> {d:?}");
-            assert_eq!(decide_second(LaunchKind::ByHand, &a, Some(&holder(1)), false, false), SecondAction::Wait, "{a:?}");
+            assert_eq!(
+                decide_second(LaunchKind::ByHand, &a, Some(&holder(1)), false, false),
+                SecondAction::Wait,
+                "{a:?}"
+            );
             // Dry run: report only.
             let d = decide_second(LaunchKind::ByHand, &a, Some(&holder(60)), true, false);
             assert!(matches!(&d, SecondAction::Report(s) if s.contains("would stop pid 42")), "{d:?}");
@@ -1912,7 +2095,13 @@ mod tests {
 
     #[test]
     fn server_decides_by_binary_identity() {
-        let id = Identity { pid: 1, exe: "/a".into(), binid: "1:2:3:4.5".into(), version: "0.2.4".into(), stable: "/a".into() };
+        let id = Identity {
+            pid: 1,
+            exe: "/a".into(),
+            binid: "1:2:3:4.5".into(),
+            version: "0.2.4".into(),
+            stable: "/a".into(),
+        };
         let same = request_for(&id, false);
         assert_eq!(server_status("1:2:3:4.5", &same), Status::Show);
         assert_eq!(server_status("1:2:3:9.5", &same), Status::Quitting);
@@ -1949,8 +2138,14 @@ mod tests {
             deferred: true,
         };
         assert_eq!(Answer::parse(&r.line(), None), Some(Answer::Replied(r)));
-        assert_eq!(Answer::parse("ZTAB1 stalled pid=5 waited_ms=1500\n", None), Some(Answer::Stalled { pid: Some(5), waited_ms: 1500 }));
-        assert_eq!(Answer::parse("ZTAB1 stalled waited_ms=1500\n", Some(8)), Some(Answer::Stalled { pid: Some(8), waited_ms: 1500 }));
+        assert_eq!(
+            Answer::parse("ZTAB1 stalled pid=5 waited_ms=1500\n", None),
+            Some(Answer::Stalled { pid: Some(5), waited_ms: 1500 })
+        );
+        assert_eq!(
+            Answer::parse("ZTAB1 stalled waited_ms=1500\n", Some(8)),
+            Some(Answer::Stalled { pid: Some(8), waited_ms: 1500 })
+        );
         assert_eq!(Answer::parse("ZTAB1 error bad-request\n", None), None);
         assert_eq!(Request::parse("hello"), None);
         assert_eq!(dec(&enc("")), "");
@@ -1984,7 +2179,13 @@ mod tests {
         let d = scratch("rp");
         let f = d.join("ztab");
         std::fs::write(&f, b"old").unwrap();
-        let id = Identity { pid: 1, exe: f.to_string_lossy().into(), binid: binid_of(&f), version: "0.2.4".into(), stable: f.to_string_lossy().into() };
+        let id = Identity {
+            pid: 1,
+            exe: f.to_string_lossy().into(),
+            binid: binid_of(&f),
+            version: "0.2.4".into(),
+            stable: f.to_string_lossy().into(),
+        };
         assert_eq!(replaced_on_disk(&id), None);
         // An upgrade writes a new file at the path (new inode).
         std::fs::remove_file(&f).unwrap();
@@ -2056,7 +2257,13 @@ mod tests {
                 _ => std::mem::forget(resp),
             });
             let l = UnixListener::bind(&ipc.socket).unwrap();
-            let srv = Arc::new(Server { ipc: ipc.clone(), handler, log: |_| {}, quit: |_| {}, self_check_every: SELF_CHECK_EVERY });
+            let srv = Arc::new(Server {
+                ipc: ipc.clone(),
+                handler,
+                log: |_| {},
+                quit: |_| {},
+                self_check_every: SELF_CHECK_EVERY,
+            });
             std::thread::spawn(move || {
                 if let Ok((s, _)) = l.accept() {
                     srv.handle(s);
@@ -2066,7 +2273,10 @@ mod tests {
             let a = ask(&ipc, &request_for(identity(), false), ANSWER_WAIT);
             let ms = t.elapsed().as_millis();
             match expect {
-                "replied" => assert!(matches!(&a, Answer::Replied(r) if r.status == Status::Show && r.pid == identity().pid), "{a:?}"),
+                "replied" => assert!(
+                    matches!(&a, Answer::Replied(r) if r.status == Status::Show && r.pid == identity().pid),
+                    "{a:?}"
+                ),
                 _ => {
                     assert!(matches!(a, Answer::Stalled { waited_ms, .. } if waited_ms >= 1400), "{mode}: {a:?}");
                     assert!((1400..2600).contains(&ms), "{mode}: {ms} ms");

@@ -58,8 +58,8 @@ use std::time::{Duration, Instant};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize, kCFRunLoopCommonModes,
-    kCFRunLoopDefaultMode,
+    CFArray, CFBoolean, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventTapOptions,
@@ -86,11 +86,20 @@ static SEEN: Mutex<Vec<(f64, u32, u16)>> = Mutex::new(Vec::new());
 /// can end a held switcher session, so a failure next to one is not trustworthy).
 static FOREIGN: Mutex<Vec<(f64, u32, u16)>> = Mutex::new(Vec::new());
 
-unsafe extern "C-unwind" fn sentinel(_p: CGEventTapProxy, ty: CGEventType, event: NonNull<CGEvent>, _u: *mut c_void) -> *mut CGEvent {
+unsafe extern "C-unwind" fn sentinel(
+    _p: CGEventTapProxy,
+    ty: CGEventType,
+    event: NonNull<CGEvent>,
+    _u: *mut c_void,
+) -> *mut CGEvent {
     // SAFETY: valid event for the duration of the callback.
     let ev = unsafe { event.as_ref() };
     let code = CGEvent::integer_value_field(Some(ev), CGEventField::KeyboardEventKeycode) as u16;
-    let store = if CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData) == MAGIC { &SEEN } else { &FOREIGN };
+    let store = if CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData) == MAGIC {
+        &SEEN
+    } else {
+        &FOREIGN
+    };
     if let Ok(mut v) = store.lock() {
         v.push((now(), ty.0, code));
     }
@@ -209,7 +218,10 @@ fn num_after(line: &str, key: &str) -> Option<f64> {
 }
 
 fn commits_since(t: f64) -> Vec<u32> {
-    lines_with(t, "commit: wid=").iter().filter_map(|m| m.strip_prefix("commit: wid=")?.split(' ').next()?.parse().ok()).collect()
+    lines_with(t, "commit: wid=")
+        .iter()
+        .filter_map(|m| m.strip_prefix("commit: wid=")?.split(' ').next()?.parse().ok())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -422,7 +434,10 @@ impl Ui {
         click(icon);
         let open = wait_for(2.0, || menu_window_open(pid).then_some(())).is_some();
         let item = if open { find_titled(&bar, "Settings…", 4).as_deref().and_then(center) } else { None };
-        out.note(format!("status icon at ({:.0}, {:.0}); menu open={open}; Settings… item at {item:?}", icon.x, icon.y));
+        out.note(format!(
+            "status icon at ({:.0}, {:.0}); menu open={open}; Settings… item at {item:?}",
+            icon.x, icon.y
+        ));
         match item {
             Some(p) => {
                 click(p);
@@ -494,7 +509,13 @@ enum FirstLaunchExpect {
 /// anything else: unknown) and, for an installed copy, from what was there when ZTab started: an
 /// agent file older than ZTab's start (`pre_seeded`) or a settings file (`no file: defaults`
 /// missing from ZTab's settings line) means it ran before (`Kept`), nothing means `On`.
-fn first_launch_expect(flag: Option<&str>, bin: &str, home: &str, pre_seeded: bool, settings_existed: bool) -> FirstLaunchExpect {
+fn first_launch_expect(
+    flag: Option<&str>,
+    bin: &str,
+    home: &str,
+    pre_seeded: bool,
+    settings_existed: bool,
+) -> FirstLaunchExpect {
     match flag {
         Some("on") => return FirstLaunchExpect::On,
         Some("off") => return FirstLaunchExpect::Off,
@@ -507,7 +528,9 @@ fn first_launch_expect(flag: Option<&str>, bin: &str, home: &str, pre_seeded: bo
     if not_installed {
         FirstLaunchExpect::Off
     } else if !installed {
-        FirstLaunchExpect::Unknown(format!("{bin} is neither in /Applications nor clearly a build; pass --expect-first-launch on|off|kept"))
+        FirstLaunchExpect::Unknown(format!(
+            "{bin} is neither in /Applications nor clearly a build; pass --expect-first-launch on|off|kept"
+        ))
     } else if pre_seeded || settings_existed {
         FirstLaunchExpect::Kept
     } else {
@@ -529,7 +552,12 @@ fn binary_path(pid: i32) -> String {
 /// (open line, panel line) logged for that session, if any. A session that switched instead of
 /// being cancelled is reported (with any foreign key events): the checks after it would run
 /// against the wrong window.
-fn hold_and_cancel(hold_key: u16, hold_flag: CGEventFlags, code: u16, hold_ms: u64) -> (Option<String>, Option<String>, f64) {
+fn hold_and_cancel(
+    hold_key: u16,
+    hold_flag: CGEventFlags,
+    code: u16,
+    hold_ms: u64,
+) -> (Option<String>, Option<String>, f64) {
     let t = now();
     key(hold_key, true, hold_flag);
     press_key(code, hold_flag);
@@ -541,7 +569,10 @@ fn hold_and_cancel(hold_key: u16, hold_flag: CGEventFlags, code: u16, hold_ms: u
     let shown = lines_with(t, "panel shown:").into_iter().next();
     let commits = commits_since(t);
     if !commits.is_empty() {
-        UNEXPECTED.lock().unwrap().push(format!("a held session at {t:.3} switched to {commits:?} instead of being cancelled; foreign keys {:?}", foreign_since(t)));
+        UNEXPECTED.lock().unwrap().push(format!(
+            "a held session at {t:.3} switched to {commits:?} instead of being cancelled; foreign keys {:?}",
+            foreign_since(t)
+        ));
     }
     (open, shown, t)
 }
@@ -550,7 +581,10 @@ fn hold_and_cancel(hold_key: u16, hold_flag: CGEventFlags, code: u16, hold_ms: u
 static UNEXPECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn foreign_since(t: f64) -> Vec<String> {
-    FOREIGN.lock().map(|v| v.iter().filter(|(ts, ..)| *ts >= t).map(|(ts, ty, c)| format!("{ts:.3}:{ty}:{c:#x}")).collect()).unwrap_or_default()
+    FOREIGN
+        .lock()
+        .map(|v| v.iter().filter(|(ts, ..)| *ts >= t).map(|(ts, ty, c)| format!("{ts:.3}:{ty}:{c:#x}")).collect())
+        .unwrap_or_default()
 }
 
 /// An `open:` line's preselected index (`selected=`) and the switcher's window order (`order=`).
@@ -609,12 +643,16 @@ fn main() {
     let mut out = Out { f, pass: true };
     let scratch = args.get(2).cloned().unwrap_or_else(|| "/tmp".into());
     let Some(sdir) = args.get(3).cloned() else {
-        let _ = writeln!(out.f, "usage: e2e_settings <out> <scratch-dir> <settings-dir> [--expect-first-launch on|off|kept]\nRESULT FAIL");
+        let _ = writeln!(
+            out.f,
+            "usage: e2e_settings <out> <scratch-dir> <settings-dir> [--expect-first-launch on|off|kept]\nRESULT FAIL"
+        );
         return;
     };
     let expect_flag = args.iter().position(|a| a == "--expect-first-launch").and_then(|i| args.get(i + 1)).cloned();
     let _activity = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | objc2_foundation::NSActivityOptions::LatencyCritical,
+        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | objc2_foundation::NSActivityOptions::LatencyCritical,
         &NSString::from_str("ZTab end-to-end timings"),
     );
     let start = now();
@@ -626,12 +664,17 @@ fn main() {
     let lines = log_since(0.0);
     let started = lines.iter().rposition(|(_, m)| m.starts_with(&format!("starting pid={pid} ")));
     let started_at = started.map(|i| lines[i].0).unwrap_or(0.0);
-    let settings_line = started.and_then(|i| lines[i..].iter().find(|(_, m)| m.starts_with("settings: /")).map(|(_, m)| m.clone()));
+    let settings_line =
+        started.and_then(|i| lines[i..].iter().find(|(_, m)| m.starts_with("settings: /")).map(|(_, m)| m.clone()));
     let want = format!("settings: {sdir}/settings.conf [isolated]");
     let isolated = settings_line.as_deref().is_some_and(|l| l.starts_with(&want));
     out.note(format!("ZTab pid {pid}; its settings line: {settings_line:?}"));
     if !isolated {
-        out.check("ZTab runs with the isolated settings dir", false, format!("expected a line starting with {want:?}; nothing was touched"));
+        out.check(
+            "ZTab runs with the isolated settings dir",
+            false,
+            format!("expected a line starting with {want:?}; nothing was touched"),
+        );
         let _ = writeln!(out.f, "RESULT FAIL");
         return;
     }
@@ -646,7 +689,8 @@ fn main() {
     // For G: what was there when ZTab started (its settings line says whether a settings file was).
     // Positive evidence only: an unrecognised line counts as "no file", so G expects `on` (strict).
     let settings_existed = settings_line.as_deref().is_some_and(|l| l.contains(" (loaded, "));
-    let fl = FirstLaunchCtx { started_at, settings_existed, flag: expect_flag, home: home.to_string_lossy().into_owned() };
+    let fl =
+        FirstLaunchCtx { started_at, settings_existed, flag: expect_flag, home: home.to_string_lossy().into_owned() };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut out, pid, &ui, &sdir, &dir_a, &fl)));
     if r.is_err() {
         out.check("panic", false, "suite panicked".into());
@@ -676,7 +720,11 @@ fn main() {
     out.check(
         "the user's real settings file and login agent are untouched",
         real_before == real_after,
-        format!("settings.conf same={} agent plist same={}", real_before.0 == real_after.0, real_before.1 == real_after.1),
+        format!(
+            "settings.conf same={} agent plist same={}",
+            real_before.0 == real_after.0,
+            real_before.1 == real_after.1
+        ),
     );
     let stalls: Vec<String> = log_since(start)
         .into_iter()
@@ -715,13 +763,18 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let t = now();
     let (menu_open, clicked) = ui.open_from_menu(pid, out);
     let sw = wait_for(3.0, || settings_wid(pid));
-    let front = wait_for(3.0, || (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == sw && sw.is_some()).then_some(()));
+    let front =
+        wait_for(3.0, || (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == sw && sw.is_some()).then_some(()));
     let shown = lines_with(t, "settings window shown");
     let active = lines_with(t, "settings window: app active=");
     out.check(
         "A/opens from the menu, in front, ZTab active",
         menu_open && clicked && sw.is_some() && front.is_some(),
-        format!("menu_open={menu_open} clicked={clicked} wid={sw:?} front={:?} frontmost_pid={:?} log={shown:?} {active:?}", top_any(), frontmost_pid()),
+        format!(
+            "menu_open={menu_open} clicked={clicked} wid={sw:?} front={:?} frontmost_pid={:?} log={shown:?} {active:?}",
+            top_any(),
+            frontmost_pid()
+        ),
     );
     let Some(sw) = sw else { return };
     if front.is_none() {
@@ -731,7 +784,9 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let delay_label = ui.value_of("ztab.delay.value");
     out.check(
         "A/shows the defaults",
-        rec_all.as_deref() == Some("⌥Tab") && rec_same.as_deref() == Some("⌥`") && delay_label.as_deref() == Some("120 ms"),
+        rec_all.as_deref() == Some("⌥Tab")
+            && rec_same.as_deref() == Some("⌥`")
+            && delay_label.as_deref() == Some("120 ms"),
         format!("all={rec_all:?} same={rec_same:?} delay={delay_label:?}"),
     );
 
@@ -740,13 +795,17 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let open_s = open.clone().unwrap_or_default();
     let mru_first: Option<u32> = open_s.split("mru=").nth(1).and_then(|m| m.split([',', ' ']).next()?.parse().ok());
     let selected: Option<u32> = open_s.split(" wid=").nth(1).and_then(|m| m.split(' ').next()?.parse().ok());
-    let listed = shown.as_deref().is_some_and(|l| l.contains(&format!("tiles={sw}:")) || l.contains(&format!(";{sw}:")));
+    let listed =
+        shown.as_deref().is_some_and(|l| l.contains(&format!("tiles={sw}:")) || l.contains(&format!(";{sw}:")));
     // The Settings window is ZTab's only window: the window after it is the next app's most
     // recent one, A.
     out.check(
         "B/listed as the current window, the next app's most recent window (A) preselected",
         open_s.contains("current=Some(") && mru_first == Some(sw) && selected == Some(a) && listed,
-        format!("mru_first={mru_first:?} selected={selected:?} listed={listed} open={:?}", open_s.chars().take(220).collect::<String>()),
+        format!(
+            "mru_first={mru_first:?} selected={selected:?} listed={listed} open={:?}",
+            open_s.chars().take(220).collect::<String>()
+        ),
     );
     let c1 = quick_tap(OPTION, OPT, TAB);
     let f1 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
@@ -755,7 +814,8 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let (c2, order, idx) = step_to(OPTION, OPT, TAB, sw);
     let f2 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw) && frontmost_pid() == Some(pid)).then_some(()));
     let pids = owner_pids(&order);
-    let finder_first = pids.contains_key(&a) && idx.is_some_and(|i| i >= 1 && order[..i].iter().all(|w| pids.get(w) == pids.get(&a)));
+    let finder_first =
+        pids.contains_key(&a) && idx.is_some_and(|i| i >= 1 && order[..i].iter().all(|w| pids.get(w) == pids.get(&a)));
     out.check(
         "B/quick ⌥Tab goes to A; the Settings window comes right after all of Finder's windows",
         c1 == vec![a] && f1.is_some() && order.first() == Some(&a) && finder_first && c2 == vec![sw] && f2.is_some(),
@@ -781,7 +841,10 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let o2s0 = shown.as_deref().and_then(|l| num_after(l, "open_to_show_ms="));
     out.check(
         "C/0 ms: label, file, panel at once",
-        label0.is_some() && saved0 && open.as_deref().is_some_and(|l| l.contains("delay_ms=0")) && o2s0.is_some_and(|v| v < 30.0),
+        label0.is_some()
+            && saved0
+            && open.as_deref().is_some_and(|l| l.contains("delay_ms=0"))
+            && o2s0.is_some_and(|v| v < 30.0),
         format!("label={label0:?} saved={saved0} open_to_show_ms={o2s0:?}"),
     );
     click(CGPoint { x: sx + sw_ - 2.0, y: sy + sh / 2.0 });
@@ -798,14 +861,19 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
             && shown_short.is_none()
             && open.as_deref().is_some_and(|l| l.contains("delay_ms=300"))
             && o2s300.is_some_and(|v| (299.0..360.0).contains(&v)),
-        format!("label={label300:?} saved={saved300} short: open={} shown={}; open_to_show_ms={o2s300:?}", open_short.is_some(), shown_short.is_some()),
+        format!(
+            "label={label300:?} saved={saved300} short: open={} shown={}; open_to_show_ms={o2s300:?}",
+            open_short.is_some(),
+            shown_short.is_some()
+        ),
     );
 
     // D) Recorder.
     let t = now();
     let pressed = ui.press("ztab.hotkey.all");
     let rec = wait_for(2.0, || ui.title_of("ztab.hotkey.all").filter(|x| x == RECORDING));
-    let capturing = wait_for(2.0, || (!lines_with(t, "settings: shortcut recorder capturing").is_empty()).then_some(()));
+    let capturing =
+        wait_for(2.0, || (!lines_with(t, "settings: shortcut recorder capturing").is_empty()).then_some(()));
     let in_front = frontmost_pid() == Some(pid);
     out.check(
         "D/recorder captures (tap passes keys)",
@@ -827,7 +895,10 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     out.check(
         "D/⌥Tab while capturing is recorded and opens nothing",
         !opened && !captured.is_empty() && title.as_deref() == Some("⌥Tab") && seen_keys_since(t, TAB) >= 1,
-        format!("opened={opened} captured={captured:?} title={title:?} tab_reached_session={}", seen_keys_since(t, TAB)),
+        format!(
+            "opened={opened} captured={captured:?} title={title:?} tab_reached_session={}",
+            seen_keys_since(t, TAB)
+        ),
     );
     // A key without a hold modifier is refused (and capturing goes on), then ⌃F18 is accepted.
     let _ = ui.press("ztab.hotkey.all");
@@ -916,7 +987,12 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     out.check(
         "F/⌥Tab opens the switcher again, ⌃F18 does not",
         open.is_some() && shown.is_some() && !opened_f18 && seen_keys_since(t, F18) >= 2,
-        format!("⌥Tab open={} shown={}; ⌃F18 opened={opened_f18} f18_at_session={}", open.is_some(), shown.is_some(), seen_keys_since(t, F18)),
+        format!(
+            "⌥Tab open={} shown={}; ⌃F18 opened={opened_f18} f18_at_session={}",
+            open.is_some(),
+            shown.is_some(),
+            seen_keys_since(t, F18)
+        ),
     );
 
     // G) Start at login, isolated: first what ZTab's first launch did with the directory (see
@@ -924,19 +1000,24 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let agent = format!("{sdir}/LaunchAgents/dev.ztab.app.plist");
     let agent_path = std::path::Path::new(&agent);
     let bin = binary_path(pid);
-    let execs_bin = |text: &str| !bin.is_empty() && text.contains(&format!("<string>{bin}</string>")) && !text.contains("/usr/bin/open");
+    let execs_bin = |text: &str| {
+        !bin.is_empty() && text.contains(&format!("<string>{bin}</string>")) && !text.contains("/usr/bin/open")
+    };
     let agent_text = std::fs::read_to_string(&agent).unwrap_or_default();
     let agent_mtime = mtime_secs(agent_path);
     // The log stamps are rounded to the millisecond: 2 ms of margin (a pre-seeded agent is written
     // well before ZTab even starts; ZTab's own write comes after its `starting` line).
     let pre_seeded = agent_mtime.is_some_and(|t| t < fl.started_at - 0.002);
     let expect = first_launch_expect(fl.flag.as_deref(), &bin, &fl.home, pre_seeded, fl.settings_existed);
-    let first = wait_for(3.0, || ui.el("ztab.login").and_then(|e| num_attr(&e, "AXValue")).filter(|v| *v == 0.0 || *v == 1.0));
+    let first =
+        wait_for(3.0, || ui.el("ztab.login").and_then(|e| num_attr(&e, "AXValue")).filter(|v| *v == 0.0 || *v == 1.0));
     let recorded = settings_text(sdir).contains("\nlogin_item_offered = true\n");
     let runs_bin = execs_bin(&agent_text);
     let first_launch_ok = match &expect {
         FirstLaunchExpect::On => first == Some(1.0) && runs_bin && agent_mtime.is_some() && !pre_seeded && recorded,
-        FirstLaunchExpect::Kept => first == Some(if runs_bin { 1.0 } else { 0.0 }) && (agent_mtime.is_none() || pre_seeded) && recorded,
+        FirstLaunchExpect::Kept => {
+            first == Some(if runs_bin { 1.0 } else { 0.0 }) && (agent_mtime.is_none() || pre_seeded) && recorded
+        }
         FirstLaunchExpect::Off => first == Some(0.0) && agent_mtime.is_none() && !recorded,
         FirstLaunchExpect::Unknown(_) => false,
     };
@@ -960,7 +1041,8 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let pressed = ui.press("ztab.login");
     // Written for this binary (a stale agent from before is already there: wait for the content).
     let written = wait_for(3.0, || execs_bin(&std::fs::read_to_string(&agent).unwrap_or_default()).then_some(()));
-    let lint = Command::new("/usr/bin/plutil").args(["-lint", &agent]).output().map(|o| o.status.success()).unwrap_or(false);
+    let lint =
+        Command::new("/usr/bin/plutil").args(["-lint", &agent]).output().map(|o| o.status.success()).unwrap_or(false);
     let text = std::fs::read_to_string(&agent).unwrap_or_default();
     let execs = execs_bin(&text);
     let on = wait_for(2.0, || ui.el("ztab.login").and_then(|e| num_attr(&e, "AXValue")).filter(|v| *v == 1.0));
@@ -1006,8 +1088,16 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let logged = lines_with(t, "settings window closed: focusing");
     out.check(
         "H/closing it gives the focus back to the most recent window (A)",
-        pressed == Some(AXError::Success) && gone.is_some() && back.is_some() && logged.iter().any(|l| l.contains(&format!("wid={a} "))),
-        format!("press={pressed:?} gone={} front={:?} frontmost_pid={:?} log={logged:?}", gone.is_some(), top_any(), frontmost_pid()),
+        pressed == Some(AXError::Success)
+            && gone.is_some()
+            && back.is_some()
+            && logged.iter().any(|l| l.contains(&format!("wid={a} "))),
+        format!(
+            "press={pressed:?} gone={} front={:?} frontmost_pid={:?} log={logged:?}",
+            gone.is_some(),
+            top_any(),
+            frontmost_pid()
+        ),
     );
     if back.is_none() {
         return;
@@ -1016,13 +1106,20 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     // I) It cannot be minimized (last: nothing depends on it).
     let (menu_open, clicked) = ui.open_from_menu(pid, out);
     let sw2 = wait_for(3.0, || settings_wid(pid));
-    let front = wait_for(3.0, || (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == sw2 && sw2.is_some()).then_some(()));
+    let front = wait_for(3.0, || {
+        (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == sw2 && sw2.is_some()).then_some(())
+    });
     if front.is_none() {
-        out.check("I/Settings window reopened in front", false, format!("menu_open={menu_open} clicked={clicked} wid={sw2:?} front={:?}", top_any()));
+        out.check(
+            "I/Settings window reopened in front",
+            false,
+            format!("menu_open={menu_open} clicked={clicked} wid={sw2:?} front={:?}", top_any()),
+        );
         return;
     }
     let t = now();
-    let min_button = ui.window().and_then(|w| attr(&w, "AXMinimizeButton")).and_then(|v| v.downcast::<AXUIElement>().ok());
+    let min_button =
+        ui.window().and_then(|w| attr(&w, "AXMinimizeButton")).and_then(|v| v.downcast::<AXUIElement>().ok());
     let enabled = min_button.as_deref().and_then(|b| num_attr(b, "AXEnabled"));
     let pressed = min_button.as_deref().map(press);
     pump(1.0);

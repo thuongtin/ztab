@@ -18,9 +18,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControl, NSControlStateValueOff,
-    NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSResponder, NSScreen, NSSlider, NSTextField, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility, NSApplication, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControl,
+    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSResponder, NSScreen,
+    NSSlider, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 
@@ -396,7 +396,12 @@ impl SettingsWindow {
         // Start at login.
         // SAFETY: as above.
         let login = unsafe {
-            NSButton::checkboxWithTitle_target_action(&NSString::from_str("Start ZTab at login"), Some(target_obj), Some(sel!(loginToggled:)), mtm)
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Start ZTab at login"),
+                Some(target_obj),
+                Some(sel!(loginToggled:)),
+                mtm,
+            )
         };
         set_id(&login, "ztab.login");
         login.setEnabled(false);
@@ -429,7 +434,12 @@ impl SettingsWindow {
 
         // SAFETY: as above.
         let restore = unsafe {
-            NSButton::buttonWithTitle_target_action(&NSString::from_str("Restore defaults"), Some(target_obj), Some(sel!(restoreDefaults:)), mtm)
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Restore defaults"),
+                Some(target_obj),
+                Some(sel!(restoreDefaults:)),
+                mtm,
+            )
         };
         set_id(&restore, "ztab.restore");
         add(&restore, x0 - 6.0, 338.0, 160.0, 30.0);
@@ -461,7 +471,10 @@ impl SettingsWindow {
                 .iter()
                 .find(|s| {
                     let f = s.frame();
-                    m.x >= f.origin.x && m.x <= f.origin.x + f.size.width && m.y >= f.origin.y && m.y <= f.origin.y + f.size.height
+                    m.x >= f.origin.x
+                        && m.x <= f.origin.x + f.size.width
+                        && m.y >= f.origin.y
+                        && m.y <= f.origin.y + f.size.height
                 })
                 .or_else(|| NSScreen::mainScreen(mtm));
             if let Some(s) = screen {

@@ -19,13 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement, AXValue};
-use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
-};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
-    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
-    kCGWindowOwnerPID,
+    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha,
+    kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID,
 };
 
 /// Minimum width and height (points) for a window to count as user-facing.
@@ -440,7 +437,11 @@ fn ax_windows_with_extra(pid: i32, extra: &[u32]) -> Option<HashMap<u32, AxWin>>
 /// Probe remote tokens `(pid, 0, 'coco', id)` for element ids 0..1000 (AltTab's technique) and
 /// return the elements whose CGWindowID is in `wanted` (found ids are removed from it).
 /// This reaches windows on other Spaces, which `AXWindows` omits. Bounded by `budget`.
-pub(crate) fn token_sweep(pid: i32, wanted: &mut HashSet<u32>, budget: std::time::Duration) -> Vec<(u32, CFRetained<AXUIElement>)> {
+pub(crate) fn token_sweep(
+    pid: i32,
+    wanted: &mut HashSet<u32>,
+    budget: std::time::Duration,
+) -> Vec<(u32, CFRetained<AXUIElement>)> {
     let start = std::time::Instant::now();
     let mut found = Vec::new();
     let mut token = [0u8; 20];
@@ -931,7 +932,14 @@ fn raise_window(w: &WinInfo, set_main: bool, view: &ReqView) -> Raised {
 }
 
 /// The AX writes of `raise_window`; `None` when it stopped because a newer switch was fronted.
-fn raise_steps(w: &WinInfo, el: &AXUIElement, set_main: bool, view: &ReqView, late: &mut LateWrites, t0: std::time::Instant) -> Option<&'static str> {
+fn raise_steps(
+    w: &WinInfo,
+    el: &AXUIElement,
+    set_main: bool,
+    view: &ReqView,
+    late: &mut LateWrites,
+    t0: std::time::Instant,
+) -> Option<&'static str> {
     if w.minimized {
         ax_write(view, late, || ax_set_bool(el, "AXMinimized", false))?;
         mark(t0, "unminimize");
@@ -940,7 +948,8 @@ fn raise_steps(w: &WinInfo, el: &AXUIElement, set_main: bool, view: &ReqView, la
     mark(t0, "raise");
     // Skipped when the app did not answer the raise (busy: the read would only time out too).
     if !w.minimized && r != AXError::CannotComplete && view.current() {
-        let minimized = ax_attr(el, "AXMinimized").and_then(|v| v.downcast_ref::<CFBoolean>().map(|b| b.as_bool())) == Some(true);
+        let minimized =
+            ax_attr(el, "AXMinimized").and_then(|v| v.downcast_ref::<CFBoolean>().map(|b| b.as_bool())) == Some(true);
         mark(t0, "read_min");
         if minimized {
             ax_write(view, late, || ax_set_bool(el, "AXMinimized", false))?;
@@ -1054,7 +1063,10 @@ struct RaiseJob {
 enum FocusMsg {
     Switch(FocusReq),
     /// An AX write of request `stale_seq` (window `stale`) was late: check the newest switch.
-    Refront { stale_seq: u64, stale: SendBox<WinInfo> },
+    Refront {
+        stale_seq: u64,
+        stale: SendBox<WinInfo>,
+    },
 }
 
 /// The newest fronted request (for a re-front).
@@ -1153,7 +1165,11 @@ impl FocusCtx {
     /// the stale window, or its app when that is another app, is now the topmost window. So a
     /// re-front never takes the focus from anything the user chose since.
     fn refront(ctx: &FocusCtxRef, stale_seq: u64, stale: &WinInfo) {
-        let Some((seq, at, w, set_main)) = ctx.state.latest().as_ref().map(|l| (l.seq, l.at, l.w.0.clone(), l.set_main)) else { return };
+        let Some((seq, at, w, set_main)) =
+            ctx.state.latest().as_ref().map(|l| (l.seq, l.at, l.w.0.clone(), l.set_main))
+        else {
+            return;
+        };
         if seq <= stale_seq
             || ctx.state.queued.load(Ordering::SeqCst) != seq
             || ctx.state.fronted.load(Ordering::SeqCst) != seq
@@ -1272,7 +1288,12 @@ impl Focuser {
         )
     }
 
-    fn with_ops(front: std::sync::Arc<FrontOp>, raise: std::sync::Arc<RaiseOp>, top: std::sync::Arc<TopOp>, report: std::sync::Arc<FocusReport>) -> Focuser {
+    fn with_ops(
+        front: std::sync::Arc<FrontOp>,
+        raise: std::sync::Arc<RaiseOp>,
+        top: std::sync::Arc<TopOp>,
+        report: std::sync::Arc<FocusReport>,
+    ) -> Focuser {
         let (tx, rx) = std::sync::mpsc::channel::<FocusMsg>();
         let ctx = std::sync::Arc::new(FocusCtx {
             state: FocusState::default(),
@@ -1364,7 +1385,13 @@ pub fn debug_ax_timing() -> Vec<String> {
         .map(|&pid| {
             let t = std::time::Instant::now();
             let r = ax_windows(pid);
-            format!("ax pid={} app={} n={:?} ms={:.2}", pid, apps[&pid].name, r.map(|m| m.len()), t.elapsed().as_secs_f64() * 1000.0)
+            format!(
+                "ax pid={} app={} n={:?} ms={:.2}",
+                pid,
+                apps[&pid].name,
+                r.map(|m| m.len()),
+                t.elapsed().as_secs_f64() * 1000.0
+            )
         })
         .collect()
 }
@@ -1589,7 +1616,11 @@ mod focuser_tests {
         // The user has clicked into another app meanwhile.
         *rig.top.lock().unwrap() = Some((7, 70));
         open.send(()).unwrap();
-        let seen = [rig.until((2, FocusStage::Refront { stale_wid: 1, refronted: false })), rig.drain(Duration::from_millis(900))].concat();
+        let seen = [
+            rig.until((2, FocusStage::Refront { stale_wid: 1, refronted: false })),
+            rig.drain(Duration::from_millis(900)),
+        ]
+        .concat();
         assert!(!seen.iter().any(|r| matches!(r.1, FocusStage::Refront { refronted: true, .. })), "{seen:?}");
         assert_eq!(*rig.fronted.lock().unwrap(), vec![1, 2]);
     }

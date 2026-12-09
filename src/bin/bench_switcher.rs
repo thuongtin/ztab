@@ -81,7 +81,8 @@ fn main() {
     let hold_ms: u64 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(if mode == "cycles" { 250 } else { 600 });
     let opener = if args.get(5).map(String::as_str) == Some("same") { GRAVE } else { TAB };
     let _activity = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | objc2_foundation::NSActivityOptions::LatencyCritical,
+        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | objc2_foundation::NSActivityOptions::LatencyCritical,
         &objc2_foundation::NSString::from_str("ZTab benchmark timings"),
     );
     if !tap_installed() {
@@ -115,7 +116,11 @@ fn main() {
     }
     let shown = open_to_show.len();
     let opens = open_total.len();
-    let stalls: Vec<&String> = lines.iter().map(|(_, m)| m).filter(|m| m.contains("main thread stall") || m.contains("still blocked")).collect();
+    let stalls: Vec<&String> = lines
+        .iter()
+        .map(|(_, m)| m)
+        .filter(|m| m.contains("main thread stall") || m.contains("still blocked"))
+        .collect();
     let _ = writeln!(out, "open: total_ms {}", stats(&mut open_total));
     let _ = writeln!(out, "open: tap_to_main_ms {}", stats(&mut tap_ms));
     let _ = writeln!(out, "panel shown: open_to_show_ms {}", stats(&mut open_to_show));

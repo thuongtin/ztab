@@ -11,20 +11,20 @@ use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication, NSBezierPath, NSColor, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSScreen, NSWindow, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSGraphicsContext, NSImage, NSStringDrawing, NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSBezierPath, NSColor, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSGraphicsContext, NSImage, NSRunningApplication, NSScreen, NSStringDrawing, NSWindow, NSWorkspace,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGEvent, CGEventTapLocation,
-    CGEventType, CGMouseButton, CGWarpMouseCursorPosition,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGEvent, CGEventTapLocation, CGEventType,
+    CGMouseButton, CGWarpMouseCursorPosition,
 };
-use objc2_foundation::{NSDefaultRunLoopMode, NSDate, NSDictionary, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
-use objc2::runtime::AnyObject;
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -74,7 +74,9 @@ fn fake_thumb(w: f64, h: f64, hue: (f64, f64, f64), label: &str, dark: bool) -> 
         let c: &AnyObject = &color;
         let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
         let attrs = NSDictionary::from_slices(&keys, &[f, c]);
-        unsafe { NSString::from_str(&label).drawAtPoint_withAttributes(NSPoint::new(w * 0.27, bar + 0.04 * h), Some(&attrs)) };
+        unsafe {
+            NSString::from_str(&label).drawAtPoint_withAttributes(NSPoint::new(w * 0.27, bar + 0.04 * h), Some(&attrs))
+        };
         Bool::YES
     });
     let vector = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(w, h), true, &block);
@@ -83,8 +85,8 @@ fn fake_thumb(w: f64, h: f64, hue: (f64, f64, f64), label: &str, dark: bool) -> 
     let (pw, ph) = (w as usize, h as usize);
     let cs = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }));
     let info = 2 /* PremultipliedFirst */ | (2 << 12) /* ByteOrder32Little */;
-    let ctx = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), pw, ph, 8, 0, cs.as_deref(), info) }
-        .expect("bitmap ctx");
+    let ctx =
+        unsafe { CGBitmapContextCreate(std::ptr::null_mut(), pw, ph, 8, 0, cs.as_deref(), info) }.expect("bitmap ctx");
     let ns = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&ns));
@@ -123,7 +125,13 @@ fn main() {
     let yellow = (0.98, 0.78, 0.18);
     let red = (0.93, 0.27, 0.27);
     let gray = (0.55, 0.55, 0.58);
-    let tile = |app: &str, title: &str, icon: &Option<Retained<NSImage>>, thumb: Option<Retained<NSImage>>, aspect: f64, min: bool, group: usize| ui::Tile {
+    let tile = |app: &str,
+                title: &str,
+                icon: &Option<Retained<NSImage>>,
+                thumb: Option<Retained<NSImage>>,
+                aspect: f64,
+                min: bool,
+                group: usize| ui::Tile {
         app_name: app.into(),
         title: title.into(),
         icon: icon.clone(),
@@ -134,18 +142,66 @@ fn main() {
         ..Default::default()
     };
     let tiles = vec![
-        tile("Mail", "Inbox — 1,204 messages", &mail, Some(fake_thumb(1600.0, 1000.0, blue, "Inbox", false)), 1.6, false, 0),
-        tile("Mail", "Re: Quarterly planning review and the very long subject line that must truncate", &mail, Some(fake_thumb(900.0, 700.0, blue, "Re: Q3", false)), 900.0 / 700.0, false, 0),
+        tile(
+            "Mail",
+            "Inbox — 1,204 messages",
+            &mail,
+            Some(fake_thumb(1600.0, 1000.0, blue, "Inbox", false)),
+            1.6,
+            false,
+            0,
+        ),
+        tile(
+            "Mail",
+            "Re: Quarterly planning review and the very long subject line that must truncate",
+            &mail,
+            Some(fake_thumb(900.0, 700.0, blue, "Re: Q3", false)),
+            900.0 / 700.0,
+            false,
+            0,
+        ),
         tile("Mail", "Drafts", &mail, Some(fake_thumb(1400.0, 900.0, blue, "Drafts", true)), 1400.0 / 900.0, false, 0),
         tile("Mail", "Sent", &mail, None, 1.5, false, 0),
-        tile("Notes", "Shopping list", &notes, Some(fake_thumb(800.0, 1000.0, yellow, "Shopping", false)), 0.8, false, 1),
+        tile(
+            "Notes",
+            "Shopping list",
+            &notes,
+            Some(fake_thumb(800.0, 1000.0, yellow, "Shopping", false)),
+            0.8,
+            false,
+            1,
+        ),
         tile("Notes", "Ideas", &notes, Some(fake_thumb(1200.0, 800.0, yellow, "Ideas", true)), 1.5, false, 1),
         tile("Notes", "Old note", &notes, Some(fake_thumb(1200.0, 800.0, yellow, "Old", false)), 1.5, true, 1),
-        tile("Calendar", "Calendar — November 2026", &cal, Some(fake_thumb(1800.0, 1100.0, red, "Nov 2026", false)), 1800.0 / 1100.0, false, 2),
+        tile(
+            "Calendar",
+            "Calendar — November 2026",
+            &cal,
+            Some(fake_thumb(1800.0, 1100.0, red, "Nov 2026", false)),
+            1800.0 / 1100.0,
+            false,
+            2,
+        ),
         tile("Calendar", "", &cal, None, 1.6, true, 2),
-        tile("TextEdit", "README.txt", &textedit, Some(fake_thumb(700.0, 900.0, gray, "README", false)), 700.0 / 900.0, false, 3),
+        tile(
+            "TextEdit",
+            "README.txt",
+            &textedit,
+            Some(fake_thumb(700.0, 900.0, gray, "README", false)),
+            700.0 / 900.0,
+            false,
+            3,
+        ),
         tile("TextEdit", "Untitled 2", &textedit, None, 1.3, false, 3),
-        tile("TextEdit", "notes-from-meeting-2026-11-23-final-FINAL.txt", &textedit, Some(fake_thumb(2400.0, 900.0, gray, "Wide", true)), 2400.0 / 900.0, false, 3),
+        tile(
+            "TextEdit",
+            "notes-from-meeting-2026-11-23-final-FINAL.txt",
+            &textedit,
+            Some(fake_thumb(2400.0, 900.0, gray, "Wide", true)),
+            2400.0 / 900.0,
+            false,
+            3,
+        ),
     ];
     let n = tiles.len();
 
@@ -170,7 +226,13 @@ fn main() {
 
     let front = |ws: &NSWorkspace| {
         ws.frontmostApplication()
-            .map(|a| format!("{} pid={}", a.localizedName().map(|n| n.to_string()).unwrap_or_default(), a.processIdentifier()))
+            .map(|a| {
+                format!(
+                    "{} pid={}",
+                    a.localizedName().map(|n| n.to_string()).unwrap_or_default(),
+                    a.processIdentifier()
+                )
+            })
             .unwrap_or_else(|| "none".into())
     };
     let front_before = front(&ws);
@@ -267,9 +329,8 @@ fn main() {
     spin(0.4);
     let screen_png = format!("{outdir}/screen.png");
     let _ = std::fs::remove_file(&screen_png);
-    let st = std::process::Command::new("screencapture")
-        .args(["-x", "-o", "-l", &wn.to_string(), &screen_png])
-        .output();
+    let st =
+        std::process::Command::new("screencapture").args(["-x", "-o", "-l", &wn.to_string(), &screen_png]).output();
     let size = std::fs::metadata(&screen_png).map(|m| m.len()).unwrap_or(0);
     match st {
         Ok(o) => out!(
@@ -306,8 +367,8 @@ fn main() {
     let counts = [10, 8, 6, 5, 4, 3, 2, 1, 1];
     let make = |total: usize| {
         let mut v = Vec::new();
-        let mut g = 0;
         'outer: for (gi, &c) in counts.iter().enumerate() {
+            let g = gi;
             for k in 0..c {
                 if v.len() == total {
                     break 'outer;
@@ -330,7 +391,6 @@ fn main() {
                     ..Default::default()
                 });
             }
-            g += 1;
         }
         v
     };
@@ -380,7 +440,12 @@ fn main() {
         b.sort_by(|x, y| x.partial_cmp(y).unwrap());
         out!(
             "x20 show({total}): min {:.2} med {:.2} max {:.2} ms | show+commit: min {:.2} med {:.2} max {:.2} ms",
-            a[0], a[10], a[19], b[0], b[10], b[19]
+            a[0],
+            a[10],
+            a[19],
+            b[0],
+            b[10],
+            b[19]
         );
     }
     let t = make(40);
@@ -468,7 +533,9 @@ fn real_input_test(
     pump(app, 0.3);
     // A LaunchServices launch activates the app on its first event pump; undo that so
     // we can check that real hover/click on the panel do not activate us.
-    if let Some(prev) = PREV_FRONT.with(|p| p.get()).and_then(NSRunningApplication::runningApplicationWithProcessIdentifier) {
+    if let Some(prev) =
+        PREV_FRONT.with(|p| p.get()).and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+    {
         app.yieldActivationToApplication(&prev);
         prev.activateWithOptions(NSApplicationActivationOptions::empty());
     }

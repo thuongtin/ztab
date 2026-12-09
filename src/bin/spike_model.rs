@@ -7,12 +7,12 @@
 //! from <scratch-dir>, a Finder window on a scratch folder, and Calculator is activated if it is
 //! already running. TextEdit is SIGSTOPped for check (c) and always SIGCONTed afterwards.
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
 #[path = "../model.rs"]
 #[allow(dead_code)]
 mod model;
+#[path = "../windows.rs"]
+#[allow(dead_code)]
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -107,12 +107,18 @@ fn ax_set_minimized(el: &AXUIElement, v: bool) -> bool {
 }
 
 fn ax_close(el: &AXUIElement) -> bool {
-    let Some(btn) = windows::ax_attr(el, "AXCloseButton").and_then(|b| b.downcast::<AXUIElement>().ok()) else { return false };
+    let Some(btn) = windows::ax_attr(el, "AXCloseButton").and_then(|b| b.downcast::<AXUIElement>().ok()) else {
+        return false;
+    };
     unsafe { btn.perform_action(&CFString::from_str("AXPress")) == objc2_application_services::AXError::Success }
 }
 
 fn pids_named(name: &str) -> Vec<i32> {
-    let o = Command::new("pgrep").args(["-x", name]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let o = Command::new("pgrep")
+        .args(["-x", name])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
     o.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
@@ -131,7 +137,12 @@ impl Drop for ContGuard {
 }
 
 /// Poll snapshots until `pred` finds a window; returns (index, elapsed ms, snapshot).
-fn wait_for(out: &Out, m: &WindowModel, timeout_s: f64, pred: impl Fn(&windows::WinInfo) -> bool) -> Option<(f64, Snapshot)> {
+fn wait_for(
+    out: &Out,
+    m: &WindowModel,
+    timeout_s: f64,
+    pred: impl Fn(&windows::WinInfo) -> bool,
+) -> Option<(f64, Snapshot)> {
     let t = Instant::now();
     while t.elapsed().as_secs_f64() < timeout_s {
         let s = m.snapshot();
@@ -157,7 +168,12 @@ fn main() {
     let timing_only = args.iter().any(|a| a == "--timing");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    out.line(format!("pid={} ax={} sr={}", std::process::id(), windows::ax_trusted(), windows::screen_recording_granted()));
+    out.line(format!(
+        "pid={} ax={} sr={}",
+        std::process::id(),
+        windows::ax_trusted(),
+        windows::screen_recording_granted()
+    ));
 
     if args.iter().any(|a| a == "--probe-apps") {
         probe_apps(&out);
@@ -177,12 +193,21 @@ fn main() {
     }
     let t = Instant::now();
     let s0 = model.snapshot();
-    out.line(format!("cold snapshot {:.2}ms windows={} | {}", t.elapsed().as_secs_f64() * 1000.0, s0.windows.len(), model.stats()));
+    out.line(format!(
+        "cold snapshot {:.2}ms windows={} | {}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        s0.windows.len(),
+        model.stats()
+    ));
     let t = Instant::now();
     while !model.ready() && t.elapsed().as_secs_f64() < 5.0 {
         pump(&out, 0.005);
     }
-    out.line(format!("ready={} after {:.0}ms (start -> all apps scanned)", model.ready(), t.elapsed().as_secs_f64() * 1000.0));
+    out.line(format!(
+        "ready={} after {:.0}ms (start -> all apps scanned)",
+        model.ready(),
+        t.elapsed().as_secs_f64() * 1000.0
+    ));
     pump(&out, 2.0);
     let start_snap = model.snapshot();
     out.line(format!("after 2s: {}\n{}", model.stats(), describe(&start_snap)));
@@ -194,7 +219,11 @@ fn main() {
     if args.iter().any(|a| a == "--launch-only") {
         launch_only(&out, &model, &scratch, &mut verdicts);
         out.line(format!("stats: {}", model.stats()));
-        out.line(format!("max main run-loop turn while pumping: {:.2}ms at {:.0}ms", *out.max_turn_ms.borrow(), *out.max_turn_at.borrow()));
+        out.line(format!(
+            "max main run-loop turn while pumping: {:.2}ms at {:.0}ms",
+            *out.max_turn_ms.borrow(),
+            *out.max_turn_at.borrow()
+        ));
         for (v, ok) in &verdicts {
             out.line(format!("{} {v}", if *ok { "PASS" } else { "FAIL" }));
         }
@@ -229,16 +258,30 @@ fn main() {
         b.difference(&a).collect::<Vec<_>>()
     ));
     for w in reference.iter().filter(|w| !a.contains(&w.wid)) {
-        out.line(format!("    list_windows-only: wid={} app={} title={:?} min={} space={}", w.wid, w.app_name, w.title, w.minimized, w.on_current_space));
+        out.line(format!(
+            "    list_windows-only: wid={} app={} title={:?} min={} space={}",
+            w.wid, w.app_name, w.title, w.minimized, w.on_current_space
+        ));
     }
     for w in last.windows.iter().filter(|w| !b.contains(&w.wid)) {
-        out.line(format!("    model-only: wid={} app={} title={:?} min={} space={} ax={}", w.wid, w.app_name, w.title, w.minimized, w.on_current_space, w.has_ax()));
+        out.line(format!(
+            "    model-only: wid={} app={} title={:?} min={} space={} ax={}",
+            w.wid,
+            w.app_name,
+            w.title,
+            w.minimized,
+            w.on_current_space,
+            w.has_ax()
+        ));
     }
     // The cache keeps up: after a quiet second, the snapshot's z-order of on-screen windows equals
     // a fresh CG on-screen list.
     pump(&out, 1.0);
     let s = model.snapshot();
-    let fresh = windows::cg_window_ids(objc2_core_graphics::CGWindowListOption::OptionOnScreenOnly | objc2_core_graphics::CGWindowListOption::ExcludeDesktopElements);
+    let fresh = windows::cg_window_ids(
+        objc2_core_graphics::CGWindowListOption::OptionOnScreenOnly
+            | objc2_core_graphics::CGWindowListOption::ExcludeDesktopElements,
+    );
     let listed: HashSet<u32> = s.windows.iter().map(|w| w.wid).collect();
     let fresh_order: Vec<u32> = fresh.iter().copied().filter(|w| listed.contains(w)).collect();
     let on: HashSet<u32> = fresh_order.iter().copied().collect();
@@ -247,7 +290,10 @@ fn main() {
     let snap_order: Vec<u32> = by_z.iter().map(|w| w.wid).filter(|w| on.contains(w)).collect();
     let first_k: Vec<u32> = by_z.iter().take(on.len()).map(|w| w.wid).collect();
     out.line(format!("(d) z-order: fresh on-screen {fresh_order:?} snapshot {snap_order:?} first_k {first_k:?}"));
-    verdicts.push(("(d) snapshot z-order == fresh CG on-screen order after 1 s quiet".into(), fresh_order == snap_order && first_k == snap_order));
+    verdicts.push((
+        "(d) snapshot z-order == fresh CG on-screen order after 1 s quiet".into(),
+        fresh_order == snap_order && first_k == snap_order,
+    ));
     // Space membership computed on the background thread == computed on the main thread.
     let apps = windows::regular_apps();
     let cands = windows::cg_candidates(&apps);
@@ -256,15 +302,23 @@ fn main() {
     let mut diffs = Vec::new();
     let mut compared = 0;
     for (wid, pid, rank, space) in model.debug_cg_rows() {
-        if rank.is_none() && apps.contains_key(&pid) && let Some(m) = main_space.get(&wid) {
+        if rank.is_none()
+            && apps.contains_key(&pid)
+            && let Some(m) = main_space.get(&wid)
+        {
             compared += 1;
             if *m != space {
                 diffs.push((wid, space, *m));
             }
         }
     }
-    out.line(format!("(d) Space membership bg vs main: compared {compared} off-screen windows, diffs (wid, bg, main) {diffs:?}"));
-    verdicts.push((format!("(d) background SkyLight Space membership == main-thread ({compared} windows)"), diffs.is_empty() && compared > 0));
+    out.line(format!(
+        "(d) Space membership bg vs main: compared {compared} off-screen windows, diffs (wid, bg, main) {diffs:?}"
+    ));
+    verdicts.push((
+        format!("(d) background SkyLight Space membership == main-thread ({compared} windows)"),
+        diffs.is_empty() && compared > 0,
+    ));
     verdicts.push((format!("(d) p95 < 10ms ({})", stats(&times)), {
         let mut v = times.clone();
         v.sort_by(|a, b| a.total_cmp(b));
@@ -311,7 +365,13 @@ fn main() {
     out.flush();
 }
 
-fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f64, ModelEvent)>>>, scratch: &str, verdicts: &mut Vec<(String, bool)>) {
+fn run_scratch_checks(
+    out: &Out,
+    model: &WindowModel,
+    events: &Rc<RefCell<Vec<(f64, ModelEvent)>>>,
+    scratch: &str,
+    verdicts: &mut Vec<(String, bool)>,
+) {
     let dir = format!("{scratch}/model-spike");
     let _ = std::fs::create_dir_all(format!("{dir}/mru-finder"));
     let (fa, fb, fc) = (format!("{dir}/model-a.txt"), format!("{dir}/model-b.txt"), format!("{dir}/model-c.txt"));
@@ -415,9 +475,15 @@ fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f
                 pump(out, 0.005);
             }
             pump(out, 0.2);
-            let destroyed = events.borrow().iter().any(|(_, e)| Some(*e) == wid_c.map(|wid| ModelEvent::Destroyed { wid }));
-            out.line(format!("(a) close third window: press={ok} gone_from_snapshot_after={gone_ms:?}ms Destroyed_event={destroyed}"));
-            verdicts.push(("(a) closed window: Destroyed event + gone within 500ms".into(), destroyed && gone_ms.is_some_and(|g| g <= 500.0)));
+            let destroyed =
+                events.borrow().iter().any(|(_, e)| Some(*e) == wid_c.map(|wid| ModelEvent::Destroyed { wid }));
+            out.line(format!(
+                "(a) close third window: press={ok} gone_from_snapshot_after={gone_ms:?}ms Destroyed_event={destroyed}"
+            ));
+            verdicts.push((
+                "(a) closed window: Destroyed event + gone within 500ms".into(),
+                destroyed && gone_ms.is_some_and(|g| g <= 500.0),
+            ));
         }
     } else {
         out.line("(a) skipped AXWindowCreated step: another TextEdit instance is running");
@@ -483,14 +549,21 @@ fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f
         }
         pump(out, 0.32);
     }
-    out.line(format!("(c) stopped for {:.1}s; snapshot timing while hung: {}", t_stop.elapsed().as_secs_f64(), stats(&times)));
+    out.line(format!(
+        "(c) stopped for {:.1}s; snapshot timing while hung: {}",
+        t_stop.elapsed().as_secs_f64(),
+        stats(&times)
+    ));
     out.line(format!("(c) wrong snapshots: {bad:?}"));
     out.line(format!("(c) stats while hung: {}", model.stats()));
     let max = times.iter().cloned().fold(0.0, f64::max);
     let mut sorted = times.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let p95 = sorted[(sorted.len() - 1) * 95 / 100];
-    verdicts.push((format!("(c) hung app: p95={p95:.2}ms max={max:.2}ms < 10ms, both windows present with correct flags"), p95 < 10.0 && max < 10.0 && bad.is_empty()));
+    verdicts.push((
+        format!("(c) hung app: p95={p95:.2}ms max={max:.2}ms < 10ms, both windows present with correct flags"),
+        p95 < 10.0 && max < 10.0 && bad.is_empty(),
+    ));
     drop(guard);
     out.line(format!("(c) SIGCONT {te}"));
     pump(out, 1.0);
@@ -519,7 +592,8 @@ fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f
     out.line(format!("(b) open scratch Finder folder: {st:?}"));
     let finder = wait_for(out, model, 5.0, |w| w.app_name == "Finder" && w.title == "mru-finder").map(|(_, s)| s);
     pump(out, 1.0);
-    let finder_wid = finder.and_then(|s| s.windows.iter().find(|w| w.app_name == "Finder" && w.title == "mru-finder").map(|w| w.wid));
+    let finder_wid = finder
+        .and_then(|s| s.windows.iter().find(|w| w.app_name == "Finder" && w.title == "mru-finder").map(|w| w.wid));
     let calc_running = !pids_named("Calculator").is_empty();
     let mut calc_wid = None;
     if calc_running {
@@ -545,7 +619,11 @@ fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f
     // Explicit switch like ZTab does: note_focused + focus_window.
     model.note_focused(win_a.wid);
     let s1 = model.snapshot();
-    out.line(format!("(b) right after note_focused(A): mru head {:?} current={:?}", mru_wids(&s1).into_iter().take(3).collect::<Vec<_>>(), s1.current.map(|i| s1.windows[i].wid)));
+    out.line(format!(
+        "(b) right after note_focused(A): mru head {:?} current={:?}",
+        mru_wids(&s1).into_iter().take(3).collect::<Vec<_>>(),
+        s1.current.map(|i| s1.windows[i].wid)
+    ));
     let a = s1.windows.iter().find(|w| w.wid == win_a.wid).cloned().unwrap_or(win_a.clone());
     windows::focus_window(&a);
     pump(out, 1.0);
@@ -557,7 +635,10 @@ fn run_scratch_checks(out: &Out, model: &WindowModel, events: &Rc<RefCell<Vec<(f
     let cur2 = s.current.map(|i| s.windows[i].wid);
     out.line(format!("(b) after note_focused(A)+focus_window(A): expect {expect2:?} got {got2:?} current={cur2:?}"));
     let head1: Vec<u32> = mru_wids(&s1).into_iter().take(2).collect();
-    verdicts.push(("(b) note_focused: A first immediately and after the switch lands, then B".into(), got2 == expect2 && cur2 == Some(win_a.wid) && head1 == vec![win_a.wid, win_b.wid]));
+    verdicts.push((
+        "(b) note_focused: A first immediately and after the switch lands, then B".into(),
+        got2 == expect2 && cur2 == Some(win_a.wid) && head1 == vec![win_a.wid, win_b.wid],
+    ));
     // Groups are contiguous.
     let mut seen = HashSet::new();
     let mut contiguous = true;
@@ -607,7 +688,18 @@ fn cleanup_textedit(out: &Out, model: &WindowModel, te: i32, before: &[i32]) {
 
 fn probe_apps(out: &Out) {
     use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
-    let mut r: Vec<(&str, Vec<f64>)> = vec![("list", vec![]), ("pid", vec![]), ("policy", vec![]), ("bundle", vec![]), ("name", vec![]), ("hidden", vec![]), ("by_pid16", vec![]), ("by_pid16_props", vec![]), ("frontmost", vec![]), ("regular_apps", vec![])];
+    let mut r: Vec<(&str, Vec<f64>)> = vec![
+        ("list", vec![]),
+        ("pid", vec![]),
+        ("policy", vec![]),
+        ("bundle", vec![]),
+        ("name", vec![]),
+        ("hidden", vec![]),
+        ("by_pid16", vec![]),
+        ("by_pid16_props", vec![]),
+        ("frontmost", vec![]),
+        ("regular_apps", vec![]),
+    ];
     let mut pids16: Vec<i32> = Vec::new();
     for round in 0..40 {
         pump(out, 0.05);
@@ -620,7 +712,8 @@ fn probe_apps(out: &Out) {
         let pids: Vec<i32> = apps.iter().map(|a| a.processIdentifier()).collect();
         r[1].1.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = Instant::now();
-        let regular: Vec<bool> = apps.iter().map(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular).collect();
+        let regular: Vec<bool> =
+            apps.iter().map(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular).collect();
         r[2].1.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = Instant::now();
         let _b: Vec<_> = apps.iter().map(|a| a.bundleIdentifier()).collect();
@@ -637,7 +730,10 @@ fn probe_apps(out: &Out) {
         }
         pump(out, 0.05);
         let t = Instant::now();
-        let objs: Vec<_> = pids16.iter().filter_map(|p| objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(*p)).collect();
+        let objs: Vec<_> = pids16
+            .iter()
+            .filter_map(|p| objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(*p))
+            .collect();
         r[6].1.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = Instant::now();
         for a in &objs {
@@ -662,7 +758,13 @@ fn task_info() -> (i32, u64) {
     unsafe {
         let mut info: libc::proc_taskinfo = std::mem::zeroed();
         let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-        let n = libc::proc_pidinfo(std::process::id() as i32, libc::PROC_PIDTASKINFO, 0, (&mut info as *mut libc::proc_taskinfo).cast(), size);
+        let n = libc::proc_pidinfo(
+            std::process::id() as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        );
         if n != size {
             return (-1, 0);
         }
@@ -726,7 +828,8 @@ fn launch_only(out: &Out, model: &WindowModel, scratch: &str, verdicts: &mut Vec
         }
         (always, ok_at, gaps)
     };
-    let onscreen = |wid: u32| windows::cg_window_ids(objc2_core_graphics::CGWindowListOption::OptionOnScreenOnly).contains(&wid);
+    let onscreen =
+        |wid: u32| windows::cg_window_ids(objc2_core_graphics::CGWindowListOption::OptionOnScreenOnly).contains(&wid);
     out.line(format!("hide: returned {} (isHidden before={})", app.hide(), app.isHidden()));
     let (always, at, gaps) = watch(1.5, &|w| w.hidden_app);
     out.line(format!("launch-only: after hide: always listed={always} hidden_app at {at:?}ms gaps={gaps:?}; isHidden={} a_onscreen={}", app.isHidden(), onscreen(a.wid)));
@@ -738,14 +841,24 @@ fn launch_only(out: &Out, model: &WindowModel, scratch: &str, verdicts: &mut Vec
     let min_ok = b.ax.as_ref().map(|el| ax_set_minimized(el, true)).unwrap_or(false);
     let (always, at, gaps) = watch(2.0, &|w| w.wid != b.wid || w.minimized);
     out.line(format!("launch-only: minimize b ({min_ok}): always listed={always} minimized at {at:?}ms gaps={gaps:?}"));
-    verdicts.push((format!("minimize: both windows stay listed, minimized at {at:?}ms after the AX call"), always && at.is_some()));
+    verdicts.push((
+        format!("minimize: both windows stay listed, minimized at {at:?}ms after the AX call"),
+        always && at.is_some(),
+    ));
     let s = model.snapshot();
     let el = s.windows.iter().find(|w| w.wid == b.wid).and_then(|w| w.ax.clone());
     let demin_ok = el.as_ref().map(|el| ax_set_minimized(el, false)).unwrap_or(false);
     let (always, at, gaps) = watch(2.0, &|w| !w.minimized && w.on_current_space);
-    out.line(format!("launch-only: de-minimize b ({demin_ok}): always listed={always} restored at {at:?}ms gaps={gaps:?}"));
+    out.line(format!(
+        "launch-only: de-minimize b ({demin_ok}): always listed={always} restored at {at:?}ms gaps={gaps:?}"
+    ));
     verdicts.push((format!("de-minimize: both windows stay listed, restored at {at:?}ms"), always && at.is_some()));
-    out.line(format!("launch-only: max main turn so far {:.2}ms at {:.0}ms; {}", *out.max_turn_ms.borrow(), *out.max_turn_at.borrow(), model.stats().split("slowest_main_handler").nth(1).unwrap_or("")));
+    out.line(format!(
+        "launch-only: max main turn so far {:.2}ms at {:.0}ms; {}",
+        *out.max_turn_ms.borrow(),
+        *out.max_turn_at.borrow(),
+        model.stats().split("slowest_main_handler").nth(1).unwrap_or("")
+    ));
     guard.0 = None;
     cleanup_textedit(out, model, te, &before);
     let _ = std::fs::remove_dir_all(&dir);
@@ -759,9 +872,16 @@ fn launch_only(out: &Out, model: &WindowModel, scratch: &str, verdicts: &mut Vec
     let cpu = cpu_ms() - cpu0;
     let wall = t.elapsed().as_secs_f64();
     let th1 = thread_cpu();
-    let mut per: Vec<(String, f64)> = th1.iter().map(|(k, v)| (k.clone(), v - th0.get(k).copied().unwrap_or(0.0))).filter(|(_, d)| *d > 0.5).collect();
+    let mut per: Vec<(String, f64)> = th1
+        .iter()
+        .map(|(k, v)| (k.clone(), v - th0.get(k).copied().unwrap_or(0.0)))
+        .filter(|(_, d)| *d > 0.5)
+        .collect();
     per.sort_by(|a, b| b.1.total_cmp(&a.1));
-    out.line(format!("idle 30s: cpu {cpu:.1}ms over {wall:.1}s = {:.3}% of one core; per thread (ms): {per:?}", cpu / (wall * 10.0)));
+    out.line(format!(
+        "idle 30s: cpu {cpu:.1}ms over {wall:.1}s = {:.3}% of one core; per thread (ms): {per:?}",
+        cpu / (wall * 10.0)
+    ));
     out.line(format!("stats after idle: {}", model.stats()));
     verdicts.push((format!("idle CPU < 1% of a core ({:.3}%)", cpu / (wall * 10.0)), cpu / (wall * 10.0) < 1.0));
 }
@@ -772,14 +892,27 @@ fn thread_cpu() -> std::collections::HashMap<String, f64> {
     let mut out = std::collections::HashMap::new();
     unsafe {
         let mut ids = vec![0u64; 512];
-        let n = libc::proc_pidinfo(std::process::id() as i32, PROC_PIDLISTTHREADS, 0, ids.as_mut_ptr().cast(), (ids.len() * 8) as libc::c_int);
+        let n = libc::proc_pidinfo(
+            std::process::id() as i32,
+            PROC_PIDLISTTHREADS,
+            0,
+            ids.as_mut_ptr().cast(),
+            (ids.len() * 8) as libc::c_int,
+        );
         if n <= 0 {
             return out;
         }
         for &id in &ids[..n as usize / 8] {
             let mut ti: libc::proc_threadinfo = std::mem::zeroed();
             let size = std::mem::size_of::<libc::proc_threadinfo>() as libc::c_int;
-            if libc::proc_pidinfo(std::process::id() as i32, libc::PROC_PIDTHREADINFO, id, (&mut ti as *mut libc::proc_threadinfo).cast(), size) != size {
+            if libc::proc_pidinfo(
+                std::process::id() as i32,
+                libc::PROC_PIDTHREADINFO,
+                id,
+                (&mut ti as *mut libc::proc_threadinfo).cast(),
+                size,
+            ) != size
+            {
                 continue;
             }
             let name = std::ffi::CStr::from_ptr(ti.pth_name.as_ptr()).to_string_lossy().to_string();

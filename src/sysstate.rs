@@ -32,7 +32,8 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGEventSource, CGEventSourceStateID,
-    CGEventType, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality, CGSessionCopyCurrentDictionary,
+    CGEventType, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality,
+    CGSessionCopyCurrentDictionary,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
 
@@ -102,14 +103,13 @@ pub fn secure_input() -> Option<SecureInput> {
         Err(_) => (None, false),
     };
     if !fresh && !SECURE_REFRESHING.swap(true, Ordering::AcqRel) {
-        DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility))
-            .exec_async(|| {
-                let who = autoreleasepool(|_| secure_input_now());
-                if let Ok(mut g) = SECURE_SNAPSHOT.lock() {
-                    *g = Some(SecureSnapshot { at: Instant::now(), who });
-                }
-                SECURE_REFRESHING.store(false, Ordering::Release);
-            });
+        DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(|| {
+            let who = autoreleasepool(|_| secure_input_now());
+            if let Ok(mut g) = SECURE_SNAPSHOT.lock() {
+                *g = Some(SecureSnapshot { at: Instant::now(), who });
+            }
+            SECURE_REFRESHING.store(false, Ordering::Release);
+        });
     }
     Some(who.unwrap_or(SecureInput { pid: None, app_name: None }))
 }
@@ -199,13 +199,17 @@ pub fn activity_now() -> Activity {
             // Toll-free bridged.
             let dict: &NSDictionary<NSString, AnyObject> =
                 unsafe { &*(&*dict as *const CFDictionary as *const NSDictionary<NSString, AnyObject>) };
-            let flag = |key: &str| dict.objectForKey(&NSString::from_str(key)).and_then(|v| v.downcast_ref::<NSNumber>().map(|n| n.boolValue()));
+            let flag = |key: &str| {
+                dict.objectForKey(&NSString::from_str(key))
+                    .and_then(|v| v.downcast_ref::<NSNumber>().map(|n| n.boolValue()))
+            };
             (flag("CGSSessionScreenIsLocked").unwrap_or(false), flag("kCGSSessionOnConsoleKey") == Some(false))
         }
         None => (false, false),
     };
     // kCGAnyInputEventType is `(CGEventType)(~0)` (CGEventTypes.h).
-    let idle_s = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(!0));
+    let idle_s =
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(!0));
     Activity { locked, off_console, idle_s }
 }
 
@@ -214,7 +218,12 @@ pub fn activity_now() -> Activity {
 /// it is locked, the displays sleep or the session is switched out, and thumbnails do not change
 /// while the user is away. `displays_asleep` / `session_active` come from NSWorkspace
 /// notifications.
-pub fn pause_reason(a: &Activity, displays_asleep: bool, session_active: bool, idle_limit_s: f64) -> Option<&'static str> {
+pub fn pause_reason(
+    a: &Activity,
+    displays_asleep: bool,
+    session_active: bool,
+    idle_limit_s: f64,
+) -> Option<&'static str> {
     if a.locked {
         Some("screen locked")
     } else if displays_asleep {
@@ -336,7 +345,14 @@ pub enum EscalateStep {
     Done,
 }
 
-pub fn escalate_step(elapsed: Duration, after: Duration, confirm: Duration, seen_past: Option<Instant>, fired: bool, now: Instant) -> EscalateStep {
+pub fn escalate_step(
+    elapsed: Duration,
+    after: Duration,
+    confirm: Duration,
+    seen_past: Option<Instant>,
+    fired: bool,
+    now: Instant,
+) -> EscalateStep {
     if fired {
         return EscalateStep::Done;
     }
@@ -383,7 +399,14 @@ impl Watch {
             None if !st.armed => return,
             None => (libc::EV_DELETE, 0),
         };
-        let change = libc::kevent { ident: WATCH_TIMER, filter: libc::EVFILT_TIMER, flags, fflags: 0, data: ms, udata: std::ptr::null_mut() };
+        let change = libc::kevent {
+            ident: WATCH_TIMER,
+            filter: libc::EVFILT_TIMER,
+            flags,
+            fflags: 0,
+            data: ms,
+            udata: std::ptr::null_mut(),
+        };
         // SAFETY: valid kqueue and change list; no event list. Milliseconds are the default unit.
         unsafe { libc::kevent(self.kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
         st.armed = after.is_some();
@@ -440,7 +463,12 @@ impl Meter {
             self.window_units += 1;
             self.window_max = self.window_max.max(d);
             if self.shared.record(d, self.threshold) {
-                (self.log)(&format!("main thread stall: {} ms (run loop, {} -> {})", d.as_millis(), activity_name(from), activity_name(act)));
+                (self.log)(&format!(
+                    "main thread stall: {} ms (run loop, {} -> {})",
+                    d.as_millis(),
+                    activity_name(from),
+                    activity_name(act)
+                ));
             }
             IDLE_WAITERS.with(|w| {
                 for (since, max, _) in w.borrow_mut().iter_mut() {
@@ -672,7 +700,12 @@ impl StallDetector {
     /// With `summary_every`, logs `stall detector (run loop): ...` (wake-ups, units of work, the
     /// longest unit, stalls so far) at the first wake-up after each interval. Logs one
     /// `stall detector started` line.
-    pub fn observe(rl: &CFRunLoop, threshold: Duration, summary_every: Option<Duration>, log: fn(&str)) -> StallDetector {
+    pub fn observe(
+        rl: &CFRunLoop,
+        threshold: Duration,
+        summary_every: Option<Duration>,
+        log: fn(&str),
+    ) -> StallDetector {
         let shared = StallShared::new();
         let Some(watch) = Watch::new().map(Arc::new) else {
             log("stall detector: kqueue() failed; run-loop mode not started");
@@ -695,7 +728,10 @@ impl StallDetector {
         // autorelease pool pop, so those count as work too.
         let specs = [
             (
-                CFRunLoopActivity::Entry | CFRunLoopActivity::AfterWaiting | CFRunLoopActivity::BeforeTimers | CFRunLoopActivity::BeforeSources,
+                CFRunLoopActivity::Entry
+                    | CFRunLoopActivity::AfterWaiting
+                    | CFRunLoopActivity::BeforeTimers
+                    | CFRunLoopActivity::BeforeSources,
                 CFIndex::MIN,
             ),
             (CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit, CFIndex::MAX),
@@ -717,7 +753,8 @@ impl StallDetector {
             }
         }
         let w = watch.clone();
-        if let Err(e) = std::thread::Builder::new().name("ztab-stall-watch".into()).spawn(move || watch_thread(w, log)) {
+        if let Err(e) = std::thread::Builder::new().name("ztab-stall-watch".into()).spawn(move || watch_thread(w, log))
+        {
             log(&format!("stall detector: watcher thread spawn failed: {e}"));
         }
         // The unit in progress (this call) is covered too.
@@ -967,11 +1004,7 @@ fn rasterise(icon: &NSImage, px: usize) -> Option<CFRetained<CGImage>> {
     let src = unsafe { icon.CGImageForProposedRect_context_hints(&mut rect, Some(&gc), None) }?;
     // Draw into our own bitmap so the result is fully decoded, whatever `src` is backed by.
     CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::High);
-    CGContext::draw_image(
-        Some(&ctx),
-        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(side, side)),
-        Some(&src),
-    );
+    CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(side, side)), Some(&src));
     CGBitmapContextCreateImage(Some(&ctx))
 }
 
@@ -984,14 +1017,23 @@ mod tests {
     fn pause_gating() {
         let active = Activity { locked: false, off_console: false, idle_s: 3.0 };
         assert_eq!(pause_reason(&active, false, true, IDLE_PAUSE_S), None);
-        assert_eq!(pause_reason(&Activity { locked: true, ..active }, false, true, IDLE_PAUSE_S), Some("screen locked"));
+        assert_eq!(
+            pause_reason(&Activity { locked: true, ..active }, false, true, IDLE_PAUSE_S),
+            Some("screen locked")
+        );
         assert_eq!(pause_reason(&active, true, true, IDLE_PAUSE_S), Some("displays asleep"));
         assert_eq!(pause_reason(&active, false, false, IDLE_PAUSE_S), Some("session inactive"));
-        assert_eq!(pause_reason(&Activity { off_console: true, ..active }, false, true, IDLE_PAUSE_S), Some("session inactive"));
+        assert_eq!(
+            pause_reason(&Activity { off_console: true, ..active }, false, true, IDLE_PAUSE_S),
+            Some("session inactive")
+        );
         assert_eq!(pause_reason(&Activity { idle_s: 119.0, ..active }, false, true, IDLE_PAUSE_S), None);
         assert_eq!(pause_reason(&Activity { idle_s: 120.0, ..active }, false, true, IDLE_PAUSE_S), Some("user idle"));
         // Locked wins over the other reasons (it is the most specific one for the log).
-        assert_eq!(pause_reason(&Activity { locked: true, idle_s: 900.0, ..active }, true, false, IDLE_PAUSE_S), Some("screen locked"));
+        assert_eq!(
+            pause_reason(&Activity { locked: true, idle_s: 900.0, ..active }, true, false, IDLE_PAUSE_S),
+            Some("screen locked")
+        );
     }
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1003,7 +1045,9 @@ mod tests {
     fn blocking_timer(rl: &CFRunLoop, ms: u64) {
         let block = RcBlock::new(move |_t: *mut CFRunLoopTimer| std::thread::sleep(Duration::from_millis(ms)));
         // SAFETY: default allocator, valid block, one-shot.
-        let t = unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 0.05, 0.0, 0, 0, Some(&block)) }.unwrap();
+        let t =
+            unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 0.05, 0.0, 0, 0, Some(&block)) }
+                .unwrap();
         // SAFETY: kCFRunLoopDefaultMode is a valid static.
         rl.add_timer(Some(&t), unsafe { kCFRunLoopDefaultMode });
     }
@@ -1014,10 +1058,7 @@ mod tests {
     }
 
     fn stall_ms(lines: &[String]) -> Vec<u64> {
-        lines
-            .iter()
-            .filter_map(|l| l.strip_prefix("main thread stall: ")?.split(' ').next()?.parse().ok())
-            .collect()
+        lines.iter().filter_map(|l| l.strip_prefix("main thread stall: ")?.split(' ').next()?.parse().ok()).collect()
     }
 
     #[test]
@@ -1028,7 +1069,10 @@ mod tests {
             // Keeps the mode non-empty (fires in an hour).
             let keep = RcBlock::new(|_t: *mut CFRunLoopTimer| {});
             // SAFETY: as in `blocking_timer`.
-            let t = unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 3600.0, 3600.0, 0, 0, Some(&keep)) }.unwrap();
+            let t = unsafe {
+                CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 3600.0, 3600.0, 0, 0, Some(&keep))
+            }
+            .unwrap();
             rl.add_timer(Some(&t), unsafe { kCFRunLoopDefaultMode });
             let det = StallDetector::observe(&rl, Duration::from_millis(50), None, capture);
             std::thread::sleep(Duration::from_millis(20));
@@ -1038,7 +1082,10 @@ mod tests {
             // Busy-ish but never stalled: a repeating 50 ms timer wakes the run loop ~20 times.
             let tick = RcBlock::new(|_t: *mut CFRunLoopTimer| std::thread::sleep(Duration::from_millis(1)));
             // SAFETY: as in `blocking_timer`.
-            let rep = unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 0.05, 0.05, 0, 0, Some(&tick)) }.unwrap();
+            let rep = unsafe {
+                CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 0.05, 0.05, 0, 0, Some(&tick))
+            }
+            .unwrap();
             rl.add_timer(Some(&rep), unsafe { kCFRunLoopDefaultMode });
             let (w1, u1) = (det.watcher_wakeups(), det.probes().0);
             run_for(1.2);
@@ -1066,7 +1113,10 @@ mod tests {
         assert!((1295.0..1700.0).contains(&after_long.1), "1300 ms unit measured as {} ms", after_long.1);
         let ms = stall_ms(&lines);
         assert_eq!(ms.len(), 2, "one log line per stall: {lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("main thread still blocked: ")), "a long stall is reported while it lasts: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("main thread still blocked: ")),
+            "a long stall is reported while it lasts: {lines:?}"
+        );
         assert!(units > 5, "{units} units");
     }
 
@@ -1074,13 +1124,18 @@ mod tests {
     fn escalation_waits_confirms_then_acts_once() {
         let (after, confirm) = (Duration::from_secs(15), Duration::from_secs(1));
         let now = Instant::now();
-        let s = |e: u64, seen: Option<Instant>, fired: bool| escalate_step(Duration::from_secs(e), after, confirm, seen, fired, now);
+        let s = |e: u64, seen: Option<Instant>, fired: bool| {
+            escalate_step(Duration::from_secs(e), after, confirm, seen, fired, now)
+        };
         assert_eq!(s(4, None, false), EscalateStep::WaitFor(Duration::from_secs(11)));
         assert_eq!(s(15, None, false), EscalateStep::Confirm(confirm), "first seen past the threshold: confirm first");
         // A process that was stopped for a minute comes back with a huge elapsed time: confirm,
         // never act at once.
         assert_eq!(s(60, None, false), EscalateStep::Confirm(confirm));
-        assert_eq!(s(16, Some(now - Duration::from_millis(300)), false), EscalateStep::Confirm(Duration::from_millis(700)));
+        assert_eq!(
+            s(16, Some(now - Duration::from_millis(300)), false),
+            EscalateStep::Confirm(Duration::from_millis(700))
+        );
         assert_eq!(s(16, Some(now - confirm), false), EscalateStep::Act);
         assert_eq!(s(40, Some(now - confirm * 5), true), EscalateStep::Done, "once per unit");
     }
@@ -1092,12 +1147,19 @@ mod tests {
             let rl = CFRunLoop::current().unwrap();
             let keep = RcBlock::new(|_t: *mut CFRunLoopTimer| {});
             // SAFETY: as in `blocking_timer`.
-            let t = unsafe { CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 3600.0, 3600.0, 0, 0, Some(&keep)) }.unwrap();
+            let t = unsafe {
+                CFRunLoopTimer::with_handler(None, CFAbsoluteTimeGetCurrent() + 3600.0, 3600.0, 0, 0, Some(&keep))
+            }
+            .unwrap();
             rl.add_timer(Some(&t), unsafe { kCFRunLoopDefaultMode });
             // Its own log: `capture` is shared with the other run-loop test (run in parallel).
             fn nolog(_: &str) {}
             let det = StallDetector::observe(&rl, Duration::from_millis(50), None, nolog);
-            assert!(det.escalate(Duration::from_millis(1200), Duration::from_millis(300), Box::new(|e| FIRED.lock().unwrap().push(e.as_millis()))));
+            assert!(det.escalate(
+                Duration::from_millis(1200),
+                Duration::from_millis(300),
+                Box::new(|e| FIRED.lock().unwrap().push(e.as_millis()))
+            ));
             assert!(!det.escalate(Duration::from_secs(1), Duration::from_secs(1), Box::new(|_| {})), "set once");
             // Units shorter than the threshold (one of them long enough to wake the watcher).
             blocking_timer(&rl, 300);

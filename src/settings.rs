@@ -121,7 +121,9 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
             "show_delay_ms" => match v.parse::<u64>() {
                 Ok(ms) => {
                     if ms > MAX_SHOW_DELAY_MS {
-                        notes.push(format!("show_delay_ms {ms} is above {MAX_SHOW_DELAY_MS}; using {MAX_SHOW_DELAY_MS}"));
+                        notes.push(format!(
+                            "show_delay_ms {ms} is above {MAX_SHOW_DELAY_MS}; using {MAX_SHOW_DELAY_MS}"
+                        ));
                     }
                     s.show_delay_ms = ms.min(MAX_SHOW_DELAY_MS);
                 }
@@ -304,7 +306,10 @@ pub enum LoginState {
     /// The agent starts this binary.
     On,
     /// The agent exists but starts `program` (`exists`: whether that file exists).
-    Elsewhere { program: String, exists: bool },
+    Elsewhere {
+        program: String,
+        exists: bool,
+    },
 }
 
 impl LoginState {
@@ -319,13 +324,17 @@ impl LoginState {
             LoginState::Off => "off".into(),
             LoginState::On => "on".into(),
             LoginState::Elsewhere { program, exists: true } => format!("on, but for another copy of ZTab ({program})"),
-            LoginState::Elsewhere { program, exists: false } => format!("broken: the program it starts does not exist ({program})"),
+            LoginState::Elsewhere { program, exists: false } => {
+                format!("broken: the program it starts does not exist ({program})")
+            }
         }
     }
 }
 
 fn plist_label_is_ours(t: &str) -> bool {
-    t.split("<key>Label</key>").nth(1).is_some_and(|rest| rest.trim_start().starts_with(&format!("<string>{AGENT_LABEL}</string>")))
+    t.split("<key>Label</key>")
+        .nth(1)
+        .is_some_and(|rest| rest.trim_start().starts_with(&format!("<string>{AGENT_LABEL}</string>")))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -550,7 +559,8 @@ pub fn install_placement(program: &str, read_only: bool) -> Result<(), &'static 
     if program.contains("/target/debug/") || program.contains("/target/release/") {
         return Err("a cargo build (target/)");
     }
-    let bundle_dir = Path::new(&program[..i + ".app".len()]).parent().and_then(|d| d.file_name()).and_then(|n| n.to_str());
+    let bundle_dir =
+        Path::new(&program[..i + ".app".len()]).parent().and_then(|d| d.file_name()).and_then(|n| n.to_str());
     if matches!(bundle_dir, Some("dist" | "target")) {
         return Err("a build's bundle (dist/ or target/)");
     }
@@ -607,7 +617,9 @@ impl Record {
 /// Every other byte stays as it was: comments, unknown keys, values ZTab could not parse.
 pub fn edit_conf(text: &[u8], key: &str, value: Option<&str>) -> Vec<u8> {
     let is_key = |line: &[u8]| {
-        line.trim_ascii_start().strip_prefix(key.as_bytes()).is_some_and(|rest| rest.trim_ascii_start().first() == Some(&b'='))
+        line.trim_ascii_start()
+            .strip_prefix(key.as_bytes())
+            .is_some_and(|rest| rest.trim_ascii_start().first() == Some(&b'='))
     };
     let mut out = Vec::with_capacity(text.len() + key.len() + 16);
     let mut found = false;
@@ -684,7 +696,12 @@ impl Paths {
                     .map(|()| true)
                     .map_err(|e| format!("{file}: {e}"));
             }
-            Err(e) => return Err(format!("cannot read {file} ({e}): {} not recorded, the file is left as it is", r.describe())),
+            Err(e) => {
+                return Err(format!(
+                    "cannot read {file} ({e}): {} not recorded, the file is left as it is",
+                    r.describe()
+                ));
+            }
         };
         let new = r.edits().iter().fold(text.clone(), |t, (k, v)| edit_conf(&t, k, *v));
         if new == text {
@@ -873,7 +890,10 @@ mod tests {
         assert_eq!(parse(""), (d, vec![]));
         let s = Settings {
             show_delay_ms: 0,
-            hotkeys: Bindings { all: Binding { hold: Hold::Control, key: keycode::F18 }, same_app: Binding { hold: Hold::Command, key: 0x00 } },
+            hotkeys: Bindings {
+                all: Binding { hold: Hold::Control, key: keycode::F18 },
+                same_app: Binding { hold: Hold::Command, key: 0x00 },
+            },
             skip_screen_recording: true,
             screen_recording_requested: true,
             login_item_offered: true,
@@ -893,12 +913,22 @@ mod tests {
         assert!(parse("login_item_retry = true\n").0.login_item_retry && !old.login_item_retry);
         assert_eq!(parse("login_item_retry = later\n").1.len(), 1);
         assert_eq!(parse("skip_screen_recording = maybe\n").1.len(), 1);
-        assert_eq!(parse("screen_recording_requested = maybe\n").1, vec!["screen_recording_requested: not true or false: \"maybe\"".to_string()]);
+        assert_eq!(
+            parse("screen_recording_requested = maybe\n").1,
+            vec!["screen_recording_requested: not true or false: \"maybe\"".to_string()]
+        );
         assert!(parse("screen_recording_requested = 1\n").0.screen_recording_requested);
         // Restore defaults keeps the choice made in the Set up window and what was asked.
         let r = s.restored();
         assert_eq!(
-            (r.show_delay_ms, r.hotkeys, r.skip_screen_recording, r.screen_recording_requested, r.login_item_offered, r.login_item_retry),
+            (
+                r.show_delay_ms,
+                r.hotkeys,
+                r.skip_screen_recording,
+                r.screen_recording_requested,
+                r.login_item_offered,
+                r.login_item_retry
+            ),
             (d.show_delay_ms, d.hotkeys, true, true, true, true)
         );
         // The records in memory.
@@ -947,7 +977,8 @@ mod tests {
         p.save(&s2).unwrap();
         assert_eq!(p.load(), (s2, vec![], true));
         // No temporary file is left behind.
-        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["settings.conf".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -993,14 +1024,24 @@ mod tests {
             .output()
             .unwrap();
         let json = String::from_utf8_lossy(&json.stdout);
-        assert!(json.contains(r#""ProgramArguments":["\/Users\/someone\/Applications\/Z & T <ab>.app\/Contents\/MacOS\/ztab"]"#), "{json}");
+        assert!(
+            json.contains(
+                r#""ProgramArguments":["\/Users\/someone\/Applications\/Z & T <ab>.app\/Contents\/MacOS\/ztab"]"#
+            ),
+            "{json}"
+        );
         assert!(json.contains(r#""KeepAlive":false"#) && json.contains(r#""RunAtLoad":true"#), "{json}");
         p.set_login_file(false, prog).unwrap();
         assert!(!p.login_enabled());
         // Removing it twice is fine.
         p.set_login_file(false, prog).unwrap();
         // A plist with another label is not ours.
-        std::fs::write(&p.agent_plist, agent_plist(prog).replace("<string>dev.ztab.app</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog")).unwrap();
+        std::fs::write(
+            &p.agent_plist,
+            agent_plist(prog)
+                .replace("<string>dev.ztab.app</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog"),
+        )
+        .unwrap();
         assert!(!p.login_enabled());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1044,7 +1085,10 @@ mod tests {
         // The program it starts was deleted.
         p.set_login_file(true, "/Applications/Gone/ZTab.app/Contents/MacOS/ztab").unwrap();
         let st = p.login_state(&bin_s);
-        assert!(matches!(st, LoginState::Elsewhere { exists: false, .. }) && st.describe().starts_with("broken"), "{st:?}");
+        assert!(
+            matches!(st, LoginState::Elsewhere { exists: false, .. }) && st.describe().starts_with("broken"),
+            "{st:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1078,7 +1122,10 @@ mod tests {
         let text = "# mine\nshow_delay_ms = 42\nfuture_key = 7\nlogin_item_retry = true\nlogin_item_offered = false\n";
         std::fs::write(&p.settings_file, text).unwrap();
         cli_set_login(&p, true, "/x/ztab").unwrap();
-        assert_eq!(std::fs::read_to_string(&p.settings_file).unwrap(), "# mine\nshow_delay_ms = 42\nfuture_key = 7\nlogin_item_offered = true\n");
+        assert_eq!(
+            std::fs::read_to_string(&p.settings_file).unwrap(),
+            "# mine\nshow_delay_ms = 42\nfuture_key = 7\nlogin_item_offered = true\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1088,8 +1135,14 @@ mod tests {
         // Appended (a newline first when the file has none at its end), replaced, removed.
         assert_eq!(edit_conf(b"", k, Some("true")), b"login_item_offered = true\n");
         assert_eq!(edit_conf(b"a = 1", k, Some("true")), b"a = 1\nlogin_item_offered = true\n");
-        assert_eq!(edit_conf(b"a = 1\n  login_item_offered\t=false\nb = 2\n", k, Some("true")), b"a = 1\nlogin_item_offered = true\nb = 2\n");
-        assert_eq!(edit_conf(b"a = 1\nlogin_item_offered = false", k, Some("true")), b"a = 1\nlogin_item_offered = true\n");
+        assert_eq!(
+            edit_conf(b"a = 1\n  login_item_offered\t=false\nb = 2\n", k, Some("true")),
+            b"a = 1\nlogin_item_offered = true\nb = 2\n"
+        );
+        assert_eq!(
+            edit_conf(b"a = 1\nlogin_item_offered = false", k, Some("true")),
+            b"a = 1\nlogin_item_offered = true\n"
+        );
         assert_eq!(edit_conf(b"login_item_offered = 1\na\nlogin_item_offered = 0\n", k, None), b"a\n");
         assert_eq!(edit_conf(b"a = 1\n", k, None), b"a = 1\n");
         // Comments, longer keys and other bytes are not its line.
@@ -1118,9 +1171,15 @@ mod tests {
         // A retry marker is a line too, and settling removes it.
         std::fs::write(&p.settings_file, "show_delay_ms = 300\n").unwrap();
         assert_eq!(p.record(Record::Retry), Ok(true));
-        assert_eq!(std::fs::read_to_string(&p.settings_file).unwrap(), "show_delay_ms = 300\nlogin_item_retry = true\n");
+        assert_eq!(
+            std::fs::read_to_string(&p.settings_file).unwrap(),
+            "show_delay_ms = 300\nlogin_item_retry = true\n"
+        );
         assert_eq!(p.record(Record::Settled), Ok(true));
-        assert_eq!(std::fs::read_to_string(&p.settings_file).unwrap(), "show_delay_ms = 300\nlogin_item_offered = true\n");
+        assert_eq!(
+            std::fs::read_to_string(&p.settings_file).unwrap(),
+            "show_delay_ms = 300\nlogin_item_offered = true\n"
+        );
         // No file: the defaults with the record.
         std::fs::remove_file(&p.settings_file).unwrap();
         assert_eq!(p.record(Record::Retry), Ok(true));
@@ -1172,10 +1231,18 @@ mod tests {
         assert_eq!(first_launch(&recorded, Ok(())), Settled);
         assert_eq!(first_launch(&recorded, Err("x")), Settled);
         // Not an installed copy: nothing happens, nothing is recorded.
-        assert_eq!(first_launch(&fresh(), Err("on a mounted volume (/Volumes)")), NotInstalled("on a mounted volume (/Volumes)"));
+        assert_eq!(
+            first_launch(&fresh(), Err("on a mounted volume (/Volumes)")),
+            NotInstalled("on a mounted volume (/Volumes)")
+        );
         // Isolated: the folder is the test directory, the log and the lock file are the real
         // user's; only the settings file and the agent inside the directory count.
-        let mut iso = Evidence { isolated: true, settings_folder: true, prior: PriorRun { log: true, lock_file: true }, ..fresh() };
+        let mut iso = Evidence {
+            isolated: true,
+            settings_folder: true,
+            prior: PriorRun { log: true, lock_file: true },
+            ..fresh()
+        };
         assert_eq!(first_launch(&iso, Ok(())), TurnOn);
         iso.settings_file = true;
         assert_eq!(first_launch(&iso, Ok(())), RanBefore(vec!["the settings file"]));
@@ -1185,11 +1252,32 @@ mod tests {
         iso.recorded = true;
         assert_eq!(first_launch(&iso, Ok(())), Settled);
         // Several signs are all named.
-        let all = Evidence { agent: true, settings_file: true, settings_folder: true, prior: PriorRun { log: true, lock_file: true }, ..fresh() };
-        assert_eq!(first_launch(&all, Ok(())), RanBefore(vec!["a login agent file", "the settings file", "the settings folder", "the log", "the instance lock file"]));
+        let all = Evidence {
+            agent: true,
+            settings_file: true,
+            settings_folder: true,
+            prior: PriorRun { log: true, lock_file: true },
+            ..fresh()
+        };
+        assert_eq!(
+            first_launch(&all, Ok(())),
+            RanBefore(vec![
+                "a login agent file",
+                "the settings file",
+                "the settings folder",
+                "the log",
+                "the instance lock file"
+            ])
+        );
         // A retry (the last first launch could not write the agent): its own traces do not count,
         // an agent file still does, a record still settles it, and only an installed copy retries.
-        let retry = Evidence { retry: true, settings_file: true, settings_folder: true, prior: PriorRun { log: true, lock_file: true }, ..fresh() };
+        let retry = Evidence {
+            retry: true,
+            settings_file: true,
+            settings_folder: true,
+            prior: PriorRun { log: true, lock_file: true },
+            ..fresh()
+        };
         assert_eq!(first_launch(&retry, Ok(())), TurnOn);
         assert_eq!(first_launch(&Evidence { isolated: true, ..retry }, Ok(())), TurnOn);
         assert_eq!(first_launch(&Evidence { agent: true, ..retry }, Ok(())), RanBefore(vec!["a login agent file"]));
@@ -1209,7 +1297,10 @@ mod tests {
         let no = |p: &str| install_placement(p, false).unwrap_err();
         assert!(no("/Users/a/src/ztab/target/release/ztab").contains("app bundle"));
         assert!(no("/usr/local/bin/ztab").contains("app bundle"));
-        assert!(no("/private/var/folders/x1/abc/T/AppTranslocation/0F2A/d/ZTab.app/Contents/MacOS/ztab").contains("Translocation"));
+        assert!(
+            no("/private/var/folders/x1/abc/T/AppTranslocation/0F2A/d/ZTab.app/Contents/MacOS/ztab")
+                .contains("Translocation")
+        );
         assert!(no("/Volumes/ZTab/ZTab.app/Contents/MacOS/ztab").contains("/Volumes"));
         assert!(install_placement(APP, true).unwrap_err().contains("read-only"));
         assert!(no("/Users/a/src/ztab/target/release/bundle/osx/ZTab.app/Contents/MacOS/ztab").contains("cargo"));
@@ -1269,7 +1360,10 @@ mod tests {
         let a = p.apply_first_launch(&d, &prog);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Settled), 0), "{a:?}");
         assert!(!p.agent_plist.exists());
-        assert_eq!(std::fs::read_to_string(&p.settings_file).unwrap(), "show_delay_ms = 80\nlogin_item_offered = true\n");
+        assert_eq!(
+            std::fs::read_to_string(&p.settings_file).unwrap(),
+            "show_delay_ms = 80\nlogin_item_offered = true\n"
+        );
 
         // A file that appears at the agent's path between the decision and the write is kept.
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1278,7 +1372,12 @@ mod tests {
         std::fs::create_dir_all(p.agent_plist.parent().unwrap()).unwrap();
         std::fs::write(&p.agent_plist, "not ours").unwrap();
         let a = p.apply_first_launch(&d, &prog);
-        assert!(a.done[0].contains("left as it is") && a.login == LoginApplied::Untouched && a.record == Some(Record::Settled), "{a:?}");
+        assert!(
+            a.done[0].contains("left as it is")
+                && a.login == LoginApplied::Untouched
+                && a.record == Some(Record::Settled),
+            "{a:?}"
+        );
         assert_eq!(std::fs::read_to_string(&p.agent_plist).unwrap(), "not ours");
 
         // Settled and not-installed answers change nothing.

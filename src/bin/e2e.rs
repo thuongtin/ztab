@@ -13,7 +13,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use objc2_app_kit::NSWorkspace;
-use objc2_core_foundation::{CGPoint, CFRetained};
+use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton,
 };
@@ -76,7 +76,8 @@ fn last_open() -> Option<(Option<usize>, usize, Vec<u32>)> {
     let line = log.lines().rev().find(|l| l.contains("] open: "))?;
     let cur = line.split("current=Some(").nth(1).and_then(|r| r.split(')').next()?.parse().ok());
     let sel = line.split(" selected=").nth(1)?.split(' ').next()?.parse().ok()?;
-    let order = line.split(" order=").nth(1)?.split_whitespace().next()?.split(',').filter_map(|w| w.parse().ok()).collect();
+    let order =
+        line.split(" order=").nth(1)?.split_whitespace().next()?.split(',').filter_map(|w| w.parse().ok()).collect();
     Some((cur, sel, order))
 }
 
@@ -133,8 +134,12 @@ fn panel_frame() -> Option<(f64, f64, f64, f64)> {
 
 /// Tile centers (wid, point) of the panel currently shown, from ZTab's `panel shown:` line.
 fn panel_tiles() -> Vec<(u32, CGPoint)> {
-    let Some(log) = std::fs::read_to_string(std::env::var("HOME").unwrap() + "/Library/Logs/ztab.log").ok() else { return vec![] };
-    let Some(line) = log.lines().rev().find(|l| l.contains("panel shown:") || l.contains("panel hidden")) else { return vec![] };
+    let Some(log) = std::fs::read_to_string(std::env::var("HOME").unwrap() + "/Library/Logs/ztab.log").ok() else {
+        return vec![];
+    };
+    let Some(line) = log.lines().rev().find(|l| l.contains("panel shown:") || l.contains("panel hidden")) else {
+        return vec![];
+    };
     line.split("tiles=")
         .nth(1)
         .unwrap_or("")
@@ -158,7 +163,8 @@ fn main() {
     let mut pass = true;
 
     option_down();
-    let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate);
+    let held =
+        CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate);
     option_up();
     report(format!("synthetic option registers in session state: {held}"));
     sleep(Duration::from_millis(300));
@@ -182,9 +188,12 @@ fn main() {
     let after = front_wid();
     let committed = last_commit_wid();
     let (rule, detail, _, _) = quick_tap_rule(committed);
-    let ok = commit_count() == n0 + 1 && after.is_some() && after == committed && (after != before || !in_window) && rule;
+    let ok =
+        commit_count() == n0 + 1 && after.is_some() && after == committed && (after != before || !in_window) && rule;
     pass &= ok;
-    report(format!("CHECK quick-tap: before={before:?} in_window={in_window} after={after:?} committed={committed:?} {detail} -> {ok}"));
+    report(format!(
+        "CHECK quick-tap: before={before:?} in_window={in_window} after={after:?} committed={committed:?} {detail} -> {ok}"
+    ));
 
     // 2. Two more quick taps, each to the window after the current one. From a window whose app
     // has another window, the next one is that app's (same app first), and a second tap returns
@@ -290,7 +299,11 @@ fn main() {
     let panel_gone = panel_frame().is_none();
     option_up();
     sleep(Duration::from_millis(400));
-    let ok = clicked && commit_count() == n0 + 1 && committed == target.map(|t| t.0) && after_click == committed && panel_gone;
+    let ok = clicked
+        && commit_count() == n0 + 1
+        && committed == target.map(|t| t.0)
+        && after_click == committed
+        && panel_gone;
     pass &= ok;
     report(format!(
         "CHECK click-while-holding: panel={frame:?} clicked={:?} focused={after_click:?} committed={committed:?} panel_gone_before_release={panel_gone} -> {ok}",
