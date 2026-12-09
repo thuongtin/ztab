@@ -2,13 +2,17 @@
 //! tests), the start-at-login LaunchAgent, a writer thread and the single-instance lock.
 //!
 //! * Values ([`Settings`]): the show delay, the two shortcuts, and the switcher's display and
-//!   appearance. Stored as `key = value` lines in `~/Library/Application Support/ZTab/settings.conf`;
-//!   a missing file or line means the default, a bad line is ignored (and reported).
+//!   appearance. Stored as `key = value` lines in
+//!   `~/Library/Application Support/com.thuongtin.ztab/settings.conf`; a missing file or line means
+//!   the default, a bad line is ignored (and reported).
+//! * Fork: this is a fork of ZTab with its own bundle id and launchd label ([`AGENT_LABEL`]), so
+//!   it shares no file with the upstream ZTab ([`LEGACY_LABEL`]). At launch it takes over the
+//!   upstream settings and login agent once ([`Paths::migrate`]).
 //! * Isolation ([`Paths::from_args`]): `--settings-dir <dir>` (or the `ZTAB_SETTINGS_DIR`
 //!   environment variable) moves the settings file AND the login agent into `<dir>`
-//!   (`<dir>/settings.conf`, `<dir>/LaunchAgents/dev.ztab.app.plist`), and `launchctl` is never
+//!   (`<dir>/settings.conf`, `<dir>/LaunchAgents/com.thuongtin.ztab.plist`), and `launchctl` is never
 //!   run: tests can change everything without touching the user's ZTab.
-//! * Start at login: ZTab alone owns `~/Library/LaunchAgents/dev.ztab.app.plist`. Its presence is
+//! * Start at login: ZTab alone owns `~/Library/LaunchAgents/com.thuongtin.ztab.plist`. Its presence is
 //!   the setting (read from the file, never cached); [`Paths::login_state`] also checks that it
 //!   starts the running binary. The agent runs the binary inside the bundle
 //!   directly ([`agent_plist`]). The app only writes or deletes the file (launchd loads it at the
@@ -33,8 +37,12 @@ use crate::hotkey::{Binding, Bindings, Which, validate, validate_alone};
 
 pub const DEFAULT_SHOW_DELAY_MS: u64 = 120;
 pub const MAX_SHOW_DELAY_MS: u64 = 300;
-/// launchd label and bundle id.
-pub const AGENT_LABEL: &str = "dev.ztab.app";
+/// launchd label and bundle id of this fork. It also names the settings folder, the instance
+/// lock and the socket, so this fork and the upstream ZTab never share a file.
+pub const AGENT_LABEL: &str = "com.thuongtin.ztab";
+/// The upstream ZTab's bundle id and launchd label, which this fork takes over from
+/// ([`Paths::migrate`]).
+pub const LEGACY_LABEL: &str = "dev.ztab.app";
 pub const ENV_SETTINGS_DIR: &str = "ZTAB_SETTINGS_DIR";
 
 /// Which display the switcher shows on.
@@ -294,6 +302,9 @@ pub fn serialize(s: &Settings) -> String {
 pub struct Paths {
     pub settings_file: PathBuf,
     pub agent_plist: PathBuf,
+    /// The upstream ZTab's settings file and login agent ([`Paths::migrate`]).
+    pub legacy_settings_file: PathBuf,
+    pub legacy_agent_plist: PathBuf,
     /// Test location: never run `launchctl`.
     pub isolated: bool,
 }
@@ -303,21 +314,29 @@ fn home() -> PathBuf {
 }
 
 impl Paths {
-    /// The user's real locations.
+    /// The user's real locations: `~/Library/Application Support/com.thuongtin.ztab/settings.conf`
+    /// and `~/Library/LaunchAgents/com.thuongtin.ztab.plist` (the upstream ZTab's are in
+    /// `Application Support/ZTab` and `dev.ztab.app.plist`).
     pub fn user() -> Paths {
         let h = home();
+        let agents = h.join("Library/LaunchAgents");
         Paths {
-            settings_file: h.join("Library/Application Support/ZTab/settings.conf"),
-            agent_plist: h.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")),
+            settings_file: h.join("Library/Application Support").join(AGENT_LABEL).join("settings.conf"),
+            agent_plist: agents.join(format!("{AGENT_LABEL}.plist")),
+            legacy_settings_file: h.join("Library/Application Support/ZTab/settings.conf"),
+            legacy_agent_plist: agents.join(format!("{LEGACY_LABEL}.plist")),
             isolated: false,
         }
     }
 
-    /// Everything inside `dir` (tests).
+    /// Everything inside `dir` (tests): the upstream ZTab's files are `<dir>/ZTab/settings.conf`
+    /// and `<dir>/LaunchAgents/dev.ztab.app.plist`.
     pub fn isolated(dir: &Path) -> Paths {
         Paths {
             settings_file: dir.join("settings.conf"),
             agent_plist: dir.join("LaunchAgents").join(format!("{AGENT_LABEL}.plist")),
+            legacy_settings_file: dir.join("ZTab/settings.conf"),
+            legacy_agent_plist: dir.join("LaunchAgents").join(format!("{LEGACY_LABEL}.plist")),
             isolated: true,
         }
     }
@@ -375,10 +394,68 @@ impl Paths {
 
     /// The program the login agent starts, when installed.
     pub fn login_program(&self) -> Option<String> {
-        let t = std::fs::read_to_string(&self.agent_plist).ok()?;
-        let args = t.split("<key>ProgramArguments</key>").nth(1)?;
-        let first = args.split("<string>").nth(1)?.split("</string>").next()?;
-        Some(xml_unescape(first))
+        plist_program(&std::fs::read_to_string(&self.agent_plist).ok()?)
+    }
+
+    /// Take over from the upstream ZTab (bundle id and launchd label [`LEGACY_LABEL`]), whose
+    /// files this fork does not share (see [`Paths::user`]):
+    ///
+    /// * its settings file is copied (not moved: an upstream copy may still use it) when this
+    ///   fork has none yet;
+    /// * its login agent, when it starts `program` (this binary, installed in place of the
+    ///   upstream copy), is replaced by this fork's agent for the same binary: written first,
+    ///   then the old file is deleted (the old job stays loaded until logout; unloading it now
+    ///   would kill a ZTab it started). An agent that starts another binary belongs to another
+    ///   copy and stays.
+    ///
+    /// Run at launch while holding the instance lock, before the settings are read: a few `stat`s
+    /// when there is nothing to do, so the first-launch rule then finds what was taken over.
+    pub fn migrate(&self, program: &str) -> Migration {
+        let mut m = Migration::default();
+        let (old, new) = (&self.legacy_settings_file, &self.settings_file);
+        if !exists(new) && exists(old) {
+            let copied = new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(old, new));
+            match copied {
+                Ok(_) => m.done.push(format!(
+                    "copied the settings of {LEGACY_LABEL} ({}) to {}",
+                    old.display(),
+                    new.display()
+                )),
+                Err(e) => m.errors.push(format!("could not copy {} to {}: {e}", old.display(), new.display())),
+            }
+        }
+        let old = &self.legacy_agent_plist;
+        if !exists(old) {
+            return m;
+        }
+        let starts = std::fs::read_to_string(old).ok().and_then(|t| plist_program(&t));
+        let canon = |p: &str| std::fs::canonicalize(p).ok();
+        let ours =
+            starts.as_deref().is_some_and(|s| s == program || (canon(s).is_some() && canon(s) == canon(program)));
+        if !ours {
+            m.done.push(format!(
+                "{} starts {}, not this binary: left as it is",
+                old.display(),
+                starts.as_deref().unwrap_or("nothing readable")
+            ));
+            return m;
+        }
+        if !exists(&self.agent_plist) {
+            if let Err(e) = self.set_login_file(true, program) {
+                m.errors.push(format!(
+                    "could not write {} ({e}): {} kept, so start at login still works",
+                    self.agent_plist.display(),
+                    old.display()
+                ));
+                return m;
+            }
+            m.done.push(format!("wrote {} for {program}", self.agent_plist.display()));
+        }
+        match std::fs::remove_file(old) {
+            Ok(()) => m.done.push(format!("deleted {} (it started this binary)", old.display())),
+            Err(e) => m.errors.push(format!("could not delete {}: {e}", old.display())),
+        }
+        m
     }
 
     /// Install (`on`) or remove the login agent file. Disk work: never on the main thread.
@@ -453,6 +530,20 @@ fn xml_escape(s: &str) -> String {
 
 fn xml_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+/// The first program of a login agent's `ProgramArguments`.
+fn plist_program(text: &str) -> Option<String> {
+    let args = text.split("<key>ProgramArguments</key>").nth(1)?;
+    let first = args.split("<string>").nth(1)?.split("</string>").next()?;
+    Some(xml_unescape(first))
+}
+
+/// What [`Paths::migrate`] did, and what failed (for the log).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Migration {
+    pub done: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// The login agent: launchd runs ZTab's binary directly (no `open`, no LaunchServices round
@@ -533,10 +624,12 @@ pub struct PriorRun {
 }
 
 impl PriorRun {
-    /// Three `stat`s (microseconds; on the main thread at launch).
+    /// Four `stat`s (microseconds; on the main thread at launch). The upstream ZTab's lock file
+    /// counts too.
     pub fn capture(log: &Path) -> PriorRun {
         let rotated = PathBuf::from(format!("{}.1", log.display()));
-        PriorRun { log: exists(log) || exists(&rotated), lock_file: exists(&lock_path()) }
+        let lock_file = exists(&lock_path()) || exists(&user_temp_dir().join(format!("{LEGACY_LABEL}.lock")));
+        PriorRun { log: exists(log) || exists(&rotated), lock_file }
     }
 }
 
@@ -773,7 +866,10 @@ impl Paths {
             retry: settings.login_item_retry,
             agent: exists(&self.agent_plist),
             settings_file: exists(&self.settings_file),
-            settings_folder: self.settings_file.parent().is_some_and(exists),
+            // The upstream ZTab's folder counts too: its user has run ZTab before.
+            settings_folder: [&self.settings_file, &self.legacy_settings_file]
+                .iter()
+                .any(|f| f.parent().is_some_and(exists)),
             prior,
             isolated: self.isolated,
         }
@@ -1118,7 +1214,9 @@ mod tests {
         let p = Paths::isolated(&dir);
         assert!(p.isolated);
         assert_eq!(p.settings_file, dir.join("settings.conf"));
-        assert_eq!(p.agent_plist, dir.join("LaunchAgents/dev.ztab.app.plist"));
+        assert_eq!(p.agent_plist, dir.join("LaunchAgents/com.thuongtin.ztab.plist"));
+        assert_eq!(p.legacy_agent_plist, dir.join("LaunchAgents/dev.ztab.app.plist"));
+        assert_eq!(p.legacy_settings_file, dir.join("ZTab/settings.conf"));
         let (s, notes, existed) = p.load();
         assert_eq!((s, notes.len(), existed), (Settings::default(), 0, false));
         let s2 = Settings { show_delay_ms: 300, ..Settings::default() };
@@ -1137,8 +1235,11 @@ mod tests {
         assert_eq!(Paths::from_args(&args), Paths::isolated(Path::new("/tmp/x")));
         if std::env::var_os(ENV_SETTINGS_DIR).is_none() {
             assert_eq!(Paths::from_args(&["ztab".to_string()]), Paths::user());
-            assert!(Paths::user().settings_file.ends_with("Library/Application Support/ZTab/settings.conf"));
-            assert!(Paths::user().agent_plist.ends_with("Library/LaunchAgents/dev.ztab.app.plist"));
+            let u = Paths::user();
+            assert!(u.settings_file.ends_with("Library/Application Support/com.thuongtin.ztab/settings.conf"));
+            assert!(u.agent_plist.ends_with("Library/LaunchAgents/com.thuongtin.ztab.plist"));
+            assert!(u.legacy_settings_file.ends_with("Library/Application Support/ZTab/settings.conf"));
+            assert!(u.legacy_agent_plist.ends_with("Library/LaunchAgents/dev.ztab.app.plist"));
         }
     }
 
@@ -1147,7 +1248,8 @@ mod tests {
         let prog = "/Users/someone/Applications/Z & T <ab>.app/Contents/MacOS/ztab";
         let xml = agent_plist(prog);
         for needle in [
-            "<key>Label</key>\n\t<string>dev.ztab.app</string>",
+            "<key>Label</key>\n\t<string>com.thuongtin.ztab</string>",
+            "<key>AssociatedBundleIdentifiers</key>\n\t<array>\n\t\t<string>com.thuongtin.ztab</string>",
             "<key>RunAtLoad</key>\n\t<true/>",
             "<key>KeepAlive</key>\n\t<false/>",
             "<key>ProcessType</key>\n\t<string>Interactive</string>",
@@ -1187,7 +1289,7 @@ mod tests {
         std::fs::write(
             &p.agent_plist,
             agent_plist(prog)
-                .replace("<string>dev.ztab.app</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog"),
+                .replace("<string>com.thuongtin.ztab</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog"),
         )
         .unwrap();
         assert!(!p.login_enabled());
@@ -1465,6 +1567,84 @@ mod tests {
         assert!(!read_only_volume("/Applications"));
         assert!(read_only_volume("/System/Library/CoreServices"));
         assert!(!read_only_volume("/does/not/exist"));
+    }
+
+    #[test]
+    fn migrate_takes_over_the_upstream_files() {
+        let dir = tmpdir("migrate");
+        let p = Paths::isolated(&dir);
+        let prog = dir.join("ZTab.app/Contents/MacOS/ztab");
+        std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        let prog = prog.to_string_lossy().into_owned();
+        // Nothing upstream: nothing to do.
+        assert_eq!(p.migrate(&prog), Migration::default());
+        // The upstream settings are copied, the upstream agent for this binary is replaced.
+        std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+        std::fs::write(&p.legacy_settings_file, "show_delay_ms = 250\n").unwrap();
+        std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+        let legacy = agent_plist(&prog).replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (3, 0), "{m:?}");
+        assert_eq!(p.load().0.show_delay_ms, 250);
+        assert!(p.legacy_settings_file.exists(), "copied, not moved");
+        assert!(!p.legacy_agent_plist.exists());
+        assert!(p.login_enabled());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        // Done once: a second launch finds nothing left, and never overwrites this fork's settings.
+        std::fs::write(&p.legacy_settings_file, "show_delay_ms = 400\n").unwrap();
+        assert_eq!(p.migrate(&prog), Migration::default());
+        assert_eq!(p.load().0.show_delay_ms, 250);
+        // An upstream agent for this binary next to this fork's agent: only the old one goes.
+        std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (1, 0), "{m:?}");
+        assert!(!p.legacy_agent_plist.exists() && p.login_enabled());
+        // An upstream agent for another binary (another copy of ZTab) stays.
+        let other = agent_plist("/Applications/ZTab.app/Contents/MacOS/ztab").replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &other).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (1, 0), "{m:?}");
+        assert_eq!(std::fs::read_to_string(&p.legacy_agent_plist).unwrap(), other);
+        // The upstream agent counts as this binary through a symbolic link too.
+        let link = dir.join("link-ztab");
+        std::os::unix::fs::symlink(&prog, &link).unwrap();
+        p.set_login_file(false, &prog).unwrap();
+        std::fs::write(&p.legacy_agent_plist, agent_plist(&link.to_string_lossy()).replace(AGENT_LABEL, LEGACY_LABEL))
+            .unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (2, 0), "{m:?}");
+        assert!(!p.legacy_agent_plist.exists());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_keeps_the_upstream_agent_when_the_new_one_cannot_be_written() {
+        let dir = tmpdir("migrate-ro");
+        let p = Paths::isolated(&dir);
+        let prog = "/nowhere/ZTab.app/Contents/MacOS/ztab";
+        std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+        std::fs::write(&p.legacy_agent_plist, agent_plist(prog).replace(AGENT_LABEL, LEGACY_LABEL)).unwrap();
+        // This fork's agent goes inside a file: it cannot be written.
+        std::fs::write(dir.join("blocker"), b"a file, not a folder").unwrap();
+        let p = Paths { agent_plist: dir.join("blocker/agent.plist"), ..p };
+        let m = p.migrate(prog);
+        assert_eq!((m.done.len(), m.errors.len()), (0, 1), "{m:?}");
+        assert!(p.legacy_agent_plist.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upstream_settings_folder_is_evidence_of_a_prior_run() {
+        let dir = tmpdir("legacy-folder");
+        let p = Paths { settings_file: dir.join("new/settings.conf"), ..Paths::isolated(&dir) };
+        let s = Settings::default();
+        assert!(!p.first_launch_evidence(&s, PriorRun::default()).settings_folder);
+        std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+        assert!(p.first_launch_evidence(&s, PriorRun::default()).settings_folder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

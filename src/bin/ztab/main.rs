@@ -654,6 +654,22 @@ fn main() {
         if let Err(e) = reopen::serve(&ipc, Arc::new(on_reopen_request), log, quit_for_holder) {
             log(&format!("reopen: not listening ({e}): a second ZTab opened by hand cannot ask this one"));
         }
+        // This is the running ZTab: take over the upstream ZTab's settings and login agent, once,
+        // before the settings are read (a few `stat`s when there is nothing to do).
+        let m = paths.migrate(&settings::current_program());
+        for line in m
+            .done
+            .iter()
+            .map(|d| format!("migrate: {d}"))
+            .chain(m.errors.iter().map(|e| format!("migrate failed: {e}")))
+        {
+            log(&line);
+        }
+        // Two ZTabs would both grab ⌥Tab: an upstream ZTab still running (another bundle id, so
+        // another lock) is asked to quit. Tests (isolated settings) leave it alone.
+        if !paths.isolated {
+            quit_upstream_ztab();
+        }
     }
 
     // A tiny file: read here (well under a millisecond) so the tap starts with the right shortcuts.

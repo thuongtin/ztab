@@ -663,3 +663,21 @@ pub(crate) fn icons_ready() {
         st.on_icons_ready();
     }
 }
+
+/// Ask every running upstream ZTab ([`settings::LEGACY_LABEL`]) of this user to quit, as its own
+/// Quit menu item would (NSApplication `terminate:`); it does not wait. Main thread, at launch.
+pub(crate) fn quit_upstream_ztab() {
+    let id = objc2_foundation::NSString::from_str(settings::LEGACY_LABEL);
+    for app in objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).iter() {
+        if app.isTerminated() {
+            continue;
+        }
+        let pid = app.processIdentifier();
+        let asked = app.terminate();
+        log(&format!(
+            "upstream ZTab ({}) runs as pid {pid}: {}",
+            settings::LEGACY_LABEL,
+            if asked { "asked it to quit" } else { "could not ask it to quit" }
+        ));
+    }
+}

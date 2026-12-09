@@ -1241,7 +1241,7 @@ struct State {
 }
 
 /// Bundle id reported for ZTab's own window.
-const OWN_BUNDLE_ID: &str = "dev.ztab.app";
+const OWN_BUNDLE_ID: &str = crate::settings::AGENT_LABEL;
 
 struct AppRec {
     /// Instance of the app thread that owns this record; stale threads' writes are ignored.
