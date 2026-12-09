@@ -380,6 +380,15 @@ struct WatchState {
 /// Ident of the watcher's kqueue timer.
 const WATCH_TIMER: usize = 1;
 
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // SAFETY: the queue is ours and this is the last reference to it, so nothing waits on it
+        // or arms it any more. Closing here (not in the watcher thread) also covers a watcher
+        // thread that failed to start.
+        unsafe { libc::close(self.kq) };
+    }
+}
+
 impl Watch {
     fn new() -> Option<Watch> {
         // SAFETY: plain system call.
@@ -556,8 +565,7 @@ fn watch_thread(watch: Arc<Watch>, log: fn(&str)) {
         let mut st = watch.lock();
         st.wakeups += 1;
         if st.stop || (n < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-            // SAFETY: the queue is ours; nobody uses it once `stop` is set (checked under the lock).
-            unsafe { libc::close(watch.kq) };
+            // The queue is closed when the last reference to `watch` goes (`Drop for Watch`).
             st.stop = true;
             return;
         }
@@ -1012,6 +1020,19 @@ fn rasterise(icon: &NSImage, px: usize) -> Option<CFRetained<CGImage>> {
 mod tests {
     use super::*;
     use objc2_core_foundation::{CFAbsoluteTimeGetCurrent, CFRunLoopTimer, kCFRunLoopDefaultMode};
+
+    #[test]
+    fn the_watch_queue_is_closed_with_its_last_reference() {
+        let w = Arc::new(Watch::new().expect("kqueue"));
+        let kq = w.kq;
+        let held = w.clone();
+        drop(w);
+        // SAFETY: querying descriptor flags has no side effects.
+        assert!(unsafe { libc::fcntl(kq, libc::F_GETFD) } >= 0, "still referenced: open");
+        drop(held);
+        // SAFETY: as above; EBADF is the expected answer.
+        assert_eq!(unsafe { libc::fcntl(kq, libc::F_GETFD) }, -1, "last reference gone: closed");
+    }
 
     #[test]
     fn pause_gating() {

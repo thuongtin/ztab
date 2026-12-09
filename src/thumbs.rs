@@ -97,6 +97,96 @@ struct Thumb {
     at: Instant,
 }
 
+impl Thumb {
+    /// Memory held by the bitmap.
+    fn bytes(&self) -> usize {
+        CGImage::bytes_per_row(Some(&self.image)) * CGImage::height(Some(&self.image))
+    }
+}
+
+/// Upper bound on the memory of cached thumbnails. A 2x thumbnail of the default tile size is
+/// about 1 MB, so this holds a few hundred windows; past it the least recently used ones go
+/// (they are captured again when needed).
+const CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+type ThumbCache = Lru<Thumb>;
+
+/// Map from window id to a value with a memory budget: inserting past `budget` bytes drops the
+/// least recently inserted or used entries (never the one just inserted).
+struct Lru<V> {
+    map: HashMap<u32, (V, usize, u64)>,
+    bytes: usize,
+    tick: u64,
+    budget: usize,
+}
+
+impl<V> Default for Lru<V> {
+    fn default() -> Self {
+        Lru::with_budget(CACHE_BUDGET_BYTES)
+    }
+}
+
+impl<V> Lru<V> {
+    fn with_budget(budget: usize) -> Self {
+        Lru { map: HashMap::new(), bytes: 0, tick: 0, budget }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    /// Look up without counting as a use.
+    fn get(&self, wid: &u32) -> Option<&V> {
+        self.map.get(wid).map(|e| &e.0)
+    }
+
+    /// Look up and count as a use (keeps it from being evicted first).
+    fn use_(&mut self, wid: &u32) -> Option<&V> {
+        let t = self.next_tick();
+        self.map.get_mut(wid).map(|e| {
+            e.2 = t;
+            &e.0
+        })
+    }
+
+    fn contains_key(&self, wid: &u32) -> bool {
+        self.map.contains_key(wid)
+    }
+
+    fn insert(&mut self, wid: u32, v: V, bytes: usize) {
+        let t = self.next_tick();
+        if let Some(old) = self.map.insert(wid, (v, bytes, t)) {
+            self.bytes -= old.1;
+        }
+        self.bytes += bytes;
+        while self.bytes > self.budget {
+            let Some(victim) = self.map.iter().filter(|(w, _)| **w != wid).min_by_key(|(_, e)| e.2).map(|(w, _)| *w)
+            else {
+                break;
+            };
+            self.remove(&victim);
+        }
+    }
+
+    fn remove(&mut self, wid: &u32) {
+        if let Some(e) = self.map.remove(wid) {
+            self.bytes -= e.1;
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&u32) -> bool) {
+        let bytes = &mut self.bytes;
+        self.map.retain(|w, e| {
+            let k = keep(w);
+            if !k {
+                *bytes -= e.1;
+            }
+            k
+        });
+    }
+}
+
 /// `SCShareableContent` is an immutable snapshot; we only read from it.
 #[derive(Clone)]
 struct SendContent(Retained<SCShareableContent>);
@@ -206,7 +296,7 @@ type OnImage = dyn Fn(u64, u32, Retained<NSImage>) + Send + Sync + 'static;
 type OnUpdate = dyn Fn(u32) + Send + Sync + 'static;
 
 struct Shared {
-    cache: Mutex<HashMap<u32, Thumb>>,
+    cache: Mutex<ThumbCache>,
     content: Mutex<ContentState>,
     sched: Mutex<Sched>,
     /// Size for `refresh_stale` / `capture_one` (last `capture` size).
@@ -572,7 +662,7 @@ impl Thumbnailer {
             return None;
         }
         let t = cg_capture(wid, max_w, max_h)?;
-        self.shared.cache.lock().ok()?.insert(wid, t.clone());
+        self.shared.cache.lock().ok()?.insert(wid, t.clone(), t.bytes());
         Some((t, Backend::CGWindowList))
     }
 
@@ -613,7 +703,7 @@ impl Thumbnailer {
                         if let Some(t) = &t
                             && let Ok(mut c) = shared.cache.lock()
                         {
-                            c.insert(wid, t.clone());
+                            c.insert(wid, t.clone(), t.bytes());
                         }
                         let _ = tx.send(t);
                     }),
@@ -626,19 +716,19 @@ impl Thumbnailer {
     /// Last captured image for `wid`, if any (main thread). Built fresh as an NSImage each
     /// call from the cached CGImage (cheap: the CGImage is already thumbnail-sized).
     pub fn cached(&self, wid: u32) -> Option<Retained<NSImage>> {
-        let t = self.shared.cache.lock().ok()?.get(&wid).cloned()?;
+        let t = self.shared.cache.lock().ok()?.use_(&wid).cloned()?;
         Some(thumb_to_nsimage(&t))
     }
 
     /// Last captured image for `wid` (main thread), as an NSImage and as the bitmap behind it.
     pub fn cached_pair(&self, wid: u32) -> Option<(Retained<NSImage>, CFRetained<CGImage>)> {
-        let t = self.shared.cache.lock().ok()?.get(&wid).cloned()?;
+        let t = self.shared.cache.lock().ok()?.use_(&wid).cloned()?;
         Some((thumb_to_nsimage(&t), t.image))
     }
 
     /// Last captured CGImage for `wid` (any thread), with its size in points.
     pub fn cached_cgimage(&self, wid: u32) -> Option<(CFRetained<CGImage>, f64, f64)> {
-        let t = self.shared.cache.lock().ok()?.get(&wid).cloned()?;
+        let t = self.shared.cache.lock().ok()?.use_(&wid).cloned()?;
         Some((t.image, t.w_pt, t.h_pt))
     }
 
@@ -651,7 +741,7 @@ impl Thumbnailer {
         let now = Instant::now();
         let mut gone: Vec<u32> = Vec::new();
         if let Ok(mut c) = self.shared.cache.lock() {
-            c.retain(|wid, _| {
+            c.retain(|wid| {
                 let keep = live.contains(wid);
                 if !keep {
                     gone.push(*wid);
@@ -878,7 +968,7 @@ fn finish(shared: &Arc<Shared>, wid: u32, token: u64, thumb: Option<Thumb>) {
         if let Ok(mut c) = shared.cache.lock() {
             // Never replace a newer image with an older one (late completion).
             if c.get(&wid).is_none_or(|old| old.at <= t.at) {
-                c.insert(wid, t.clone());
+                c.insert(wid, t.clone(), t.bytes());
             }
         }
         if let Some(f) = flight {
@@ -1235,6 +1325,37 @@ fn trace(msg: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lru_keeps_the_budget_and_drops_the_least_recently_used() {
+        let mut c: Lru<()> = Lru::with_budget(300);
+        c.insert(1, (), 100);
+        c.insert(2, (), 100);
+        c.insert(3, (), 100);
+        assert_eq!(c.bytes, 300);
+        // A use protects 1; 2 is now the least recently used.
+        assert!(c.use_(&1).is_some());
+        c.insert(4, (), 100);
+        assert!(c.contains_key(&1) && !c.contains_key(&2) && c.contains_key(&3) && c.contains_key(&4));
+        assert_eq!(c.bytes, 300);
+        // A plain look-up does not count as a use: 3 goes next.
+        assert!(c.get(&3).is_some());
+        c.insert(5, (), 100);
+        assert!(!c.contains_key(&3));
+        // Replacing an entry accounts its new size; one larger than the budget stays on its own.
+        c.insert(5, (), 50);
+        assert_eq!(c.bytes, 250);
+        c.insert(6, (), 1000);
+        assert_eq!(c.map.len(), 1);
+        assert_eq!(c.bytes, 1000);
+        // Removal and retain keep the count right.
+        c.insert(7, (), 10);
+        assert_eq!(c.map.len(), 1, "6 alone was over budget, so 7 evicts it");
+        c.insert(8, (), 10);
+        c.retain(|w| *w == 8);
+        c.remove(&9);
+        assert_eq!(c.bytes, 10);
+    }
 
     #[test]
     fn backoff_grows_and_caps() {
