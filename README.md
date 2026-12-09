@@ -430,7 +430,16 @@ line (a log it created would count as a sign that ZTab ran before).
 | `src/setup_window.rs` | The Set up ZTab window (AppKit, main thread); it only reports what the user did. |
 | `src/reopen.rs` | One ZTab per user (see [Opening ZTab](#opening-ztab)): the instance lock, the socket the running ZTab listens on (`dev.ztab.app.sock` next to the lock, mode 0600, `getpeereid` checked on both ends), the one-line request and answer, and a second process's decision (pure: how it was started, the answer, the lock holder's age, dry run) and its takeover (SIGTERM, then SIGKILL, only for a process of this user named `ztab` that has the lock file open, checked again right before each signal; never in a dry run). The listener thread hands each request to the main thread and answers only once the main thread took it (it answers `stalled` after 1.5 s), so a wedged ZTab is replaced, not trusted. "The same binary" means the same executable file (device, inode, size, modification time) as when the running ZTab started. Its self-check takes the lock first: it re-creates a removed socket file only while the lock is its own, and hands over to (and quits for) another ZTab that took the lock on a new file. |
 | `src/health.rs` | The health check's decisions (pure): which window shows the result, what is fixed, whether to restart, the status line; the health restart marker. |
-| `src/main.rs` | App lifecycle, menu-bar item, the Set up window's wiring, session state machine, watchdog, background thumbnail refresh, applying settings, logging; the app delegate (the reopen event), the health check's gathering and its status. |
+| `src/lib.rs` | The library crate: every module above, shared by the app and the test, bench and spike binaries in `src/bin`. |
+| `src/bin/ztab/main.rs` | The app's entry point: argument handling, the shared switcher `State`, building it and the launch sequence. |
+| `src/bin/ztab/session.rs` | One switcher session: the window model, opening and showing the panel, thumbnails, selection, commit and cancel. |
+| `src/bin/ztab/upkeep.rs` | Background upkeep: thumbnail refresh, session activity and the background-work pause, timers, workspace observers, installing the hotkey, the watchdog and secure input. |
+| `src/bin/ztab/settings_ctl.rs` | Applying settings, wiring the Settings window, the login item and its first-launch note, ZTab's own windows in the switcher. |
+| `src/bin/ztab/setup_ctl.rs` | Wiring the Set up window (permissions), restarting ZTab and the stall watchdog's restart. |
+| `src/bin/ztab/lifecycle.rs` | The health check's gathering and its status, the app delegate (the reopen event), the launch event and the first-launch rule, raising ZTab's own windows, starting the event tap. |
+| `src/bin/ztab/menu.rs` | The menu-bar item and its menu. |
+| `src/bin/ztab/logging.rs` | The log, written by a logger thread. |
+| `src/bin/ztab/diag.rs` | Verification aids run by flag: window and model dumps, the PNG snapshot, the label check and the panel bench. |
 
 Nothing on the main thread waits on another app: no Accessibility call, no window-list or
 screen capture call, no icon loading and no disk write (the log has its own thread). The event

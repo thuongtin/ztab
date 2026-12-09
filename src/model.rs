@@ -657,7 +657,6 @@ impl WindowModel {
     /// Diagnostics: the background CG list as (wid, pid, on-screen rank, (on a visible Space, on
     /// any Space)).
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn debug_cg_rows(&self) -> Vec<DebugCgRow> {
         self.shared.cg().rows.iter().map(|r| (r.wid, r.pid, r.on_rank, r.space)).collect()
     }
@@ -1014,7 +1013,7 @@ fn pick_current(
 /// and the next app's first window is the one the tap lands on). `minimized_at`: the model's
 /// `seq` when each minimized window was minimized (see `WinRec::min_seq`). Returns (windows,
 /// current, mru) with indices into the returned windows; `mru` is the plain MRU order.
-pub(crate) fn order_mru(
+pub fn order_mru(
     mut wins: Vec<WinInfo>,
     current: Option<usize>,
     used: &HashMap<u32, u64>,
@@ -2907,7 +2906,7 @@ mod tests {
         assert_eq!(cur, Some(0), "D stands in for the unlisted panel");
         let (out, cur, mru) = order_mru(wins.clone(), cur, &used, &HashMap::new());
         assert_eq!(out[cur.unwrap()].wid, 10);
-        // D is current, so a quick tap (main.rs `initial_selection`: the window after the current
+        // D is current, so a quick tap (`session.rs` `initial_selection`: the window after the current
         // one in this order) goes to F, the app's other window, not to D itself.
         assert_eq!(out.iter().map(|w| w.wid).collect::<Vec<_>>(), vec![10, 11, 20]);
         assert_eq!(mru.iter().map(|&i| out[i].wid).collect::<Vec<_>>(), vec![10, 11, 20]);

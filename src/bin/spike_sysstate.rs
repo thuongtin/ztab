@@ -4,8 +4,7 @@
 //!   spike_sysstate <outdir>                       full run; writes <outdir>/out.txt, icons.png
 //!   spike_sysstate --hold-secure <ms>             (child) hold secure event input for <ms>
 //!   spike_sysstate --icon-timing <file> <pids>    (child) synchronous main-thread icon costs
-#[path = "../sysstate.rs"]
-mod sysstate;
+use ztab::sysstate;
 
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write as _};

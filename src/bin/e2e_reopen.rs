@@ -8,9 +8,7 @@
 //!   `open -W -n -g <bundle> --args <out> close <pid> <title>`: presses that window's close button
 //!     (`closed=<AXError>`).
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::io::Write;
 

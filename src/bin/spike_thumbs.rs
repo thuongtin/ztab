@@ -4,8 +4,7 @@
 //! scheduler) with main-thread latency, heartbeat, in-flight, CPU and backoff checks.
 //! Writes <outdir>/out.txt (report), <wid>.png (async capture), <wid>_sync.png (capture_sync),
 //! <wid>_cg.png (CGWindowListCreateImage path).
-#[path = "../thumbs.rs"]
-mod thumbs;
+use ztab::thumbs;
 
 use std::cell::RefCell;
 use std::fmt::Write as _;

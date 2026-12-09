@@ -1,8 +1,7 @@
 //! Spike for src/ui.rs: builds fake tiles, shows the switcher, writes PNG snapshots,
 //! drives synthetic mouse events through the panel and checks focus is not stolen.
 //! Usage: spike_ui <outdir>
-#[path = "../ui.rs"]
-mod ui;
+use ztab::ui;
 
 use std::cell::RefCell;
 use std::fmt::Write as _;

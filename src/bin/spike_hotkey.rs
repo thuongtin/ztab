@@ -6,8 +6,7 @@
 //! records every synthetic event that got past the hotkey tap and swallows it so nothing leaks into
 //! the user's focused app or AltTab. A background thread posts tagged synthetic key sequences via
 //! CGEventPost(kCGHIDEventTap). At the end the spike checks the observed events against expectations.
-#[path = "../hotkey.rs"]
-mod hotkey;
+use ztab::hotkey;
 
 use std::ffi::c_void;
 use std::io::Write;

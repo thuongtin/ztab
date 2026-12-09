@@ -9,9 +9,7 @@
 //! document without saving). TextEdit is quit at the end only if this driver launched it. Only
 //! scratch windows it created are opened or closed; only ⌥Tab-family keys are posted.
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::io::Write;
 use std::process::Command;

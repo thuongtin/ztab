@@ -24,7 +24,6 @@
 //! Every capture path is gated on `CGPreflightScreenCaptureAccess()`; without the Screen
 //! Recording grant nothing is captured, no callback fires and no system prompt is raised.
 //! This module never calls `CGRequestScreenCaptureAccess`.
-#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
@@ -724,12 +723,6 @@ impl Thumbnailer {
     pub fn cached_pair(&self, wid: u32) -> Option<(Retained<NSImage>, CFRetained<CGImage>)> {
         let t = self.shared.cache.lock().ok()?.use_(&wid).cloned()?;
         Some((thumb_to_nsimage(&t), t.image))
-    }
-
-    /// Last captured CGImage for `wid` (any thread), with its size in points.
-    pub fn cached_cgimage(&self, wid: u32) -> Option<(CFRetained<CGImage>, f64, f64)> {
-        let t = self.shared.cache.lock().ok()?.use_(&wid).cloned()?;
-        Some((t.image, t.w_pt, t.h_pt))
     }
 
     /// Drop cached images, queued captures and failure records for windows not in `live`.

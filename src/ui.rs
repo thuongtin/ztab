@@ -8,7 +8,6 @@
 //!   and maps mouse events to tile indices through `Layout::hit_test`.
 //! - `Switcher` owns the NSPanel (content = NSVisualEffectView, HUD material, rounded
 //!   via a 9-slice mask image) and the view.
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1772,11 +1771,6 @@ impl Switcher {
             }
         }
         self.view.sync_tree(Some(idx), None);
-    }
-
-    /// Whether tile `idx` currently has a thumbnail image.
-    pub fn has_thumbnail(&self, idx: usize) -> bool {
-        self.view.ivars().state.borrow().tiles.get(idx).is_some_and(|t| t.thumbnail.is_some())
     }
 
     /// Session open: queue the tile labels for the screen the panel will show on (the mouse's),

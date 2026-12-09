@@ -1,7 +1,7 @@
 //! The health check ZTab runs when it is opened by hand (a launch from Finder, Spotlight,
 //! Launchpad or `open`, opening it again while it runs, or a second copy asking it; see
 //! `reopen.rs`), without AppKit: [`plan`] decides from what was checked what to fix, what to show
-//! and whether to restart; `main.rs` gathers the inputs (the slow parts off the main thread) and
+//! and whether to restart; `lifecycle.rs` gathers the inputs (the slow parts off the main thread) and
 //! carries the plan out.
 //!
 //! Checked: Accessibility and Screen Recording (missing: the Set up window), the event tap

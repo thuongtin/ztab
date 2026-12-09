@@ -30,8 +30,6 @@
 //! [`HotkeyHandle::close_session`] when there is nothing to show: that closes only the given
 //! session, never a newer one the tap opened meanwhile.
 
-#![allow(dead_code)]
-
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::ptr::{self, NonNull};
@@ -818,11 +816,6 @@ impl Shared {
 /// Whether `hold` is currently held, according to the combined session state.
 pub fn hold_down_now(hold: Hold) -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(hold.flag())
-}
-
-/// Whether Option is currently held, according to the combined session state.
-pub fn option_down_now() -> bool {
-    hold_down_now(Hold::Option)
 }
 
 unsafe extern "C-unwind" fn tap_callback(
