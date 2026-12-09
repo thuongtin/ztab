@@ -25,7 +25,9 @@ PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/
 OPTS=()
 [ "${ZTAB_HARDENED:-0}" = 1 ] && OPTS=(--options runtime --timestamp)
 IDENTITY="${ZTAB_SIGN_IDENTITY:-ztab-local-codesign}"
-if [ -n "${ZTAB_SIGN_IDENTITY:-}" ] || security find-identity -p codesigning | grep -q "\"$IDENTITY\""; then
+# The identity list is read into a variable first: `... | grep -q` fails under pipefail when grep
+# stops reading early (SIGPIPE), which would silently fall back to ad hoc signing.
+if [ -n "${ZTAB_SIGN_IDENTITY:-}" ] || [[ "$(security find-identity -p codesigning)" == *"\"$IDENTITY\""* ]]; then
   codesign -f -s "$IDENTITY" --identifier "$BUNDLE_ID" ${OPTS[@]+"${OPTS[@]}"} "$APP"
 else
   echo "warning: identity '$IDENTITY' not found; ad-hoc signing (permissions reset on every rebuild)" >&2

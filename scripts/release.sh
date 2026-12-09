@@ -21,7 +21,7 @@ SKIP_NOTARIZE="${ZTAB_SKIP_NOTARIZE:-0}"
 if [ "$SKIP_NOTARIZE" != 1 ]; then
   : "${ZTAB_NOTARY_PROFILE:?set ZTAB_NOTARY_PROFILE to a notarytool keychain profile (or ZTAB_SKIP_NOTARIZE=1)}"
 fi
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION=$(sed -n '/^version = /{s/^version = "\(.*\)"/\1/p;q;}' Cargo.toml)
 PLIST_VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' packaging/Info.plist)
 [ "$VERSION" = "$PLIST_VERSION" ] || { echo "version mismatch: Cargo.toml $VERSION, Info.plist $PLIST_VERSION" >&2; exit 1; }
 
@@ -40,16 +40,18 @@ APP=dist/ZTab.app
 DMG="dist/ZTab-$VERSION.dmg"
 ZTAB_SIGN_IDENTITY="$APP_ID" ZTAB_HARDENED=1 scripts/bundle.sh ztab "$APP"
 codesign --verify --strict --deep "$APP"
-TEAM=$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+# Read once into a variable: `codesign ... | grep -q` under pipefail fails when grep exits early.
+SIG=$(codesign -dv "$APP" 2>&1)
+TEAM=$(printf '%s\n' "$SIG" | sed -n 's/^TeamIdentifier=//p')
 [ "$TEAM" = "$ZTAB_TEAM_ID" ] || { echo "release.sh: signed for team '$TEAM', expected $ZTAB_TEAM_ID" >&2; exit 1; }
-codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' || { echo "release.sh: no hardened runtime" >&2; exit 1; }
+case "$SIG" in *"flags="*"(runtime)"*) ;; *) echo "release.sh: no hardened runtime" >&2; exit 1 ;; esac
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 notarize() {
   xcrun notarytool submit "$1" --keychain-profile "$ZTAB_NOTARY_PROFILE" --wait --output-format json \
     | tee "$WORK/notary.json"
-  /usr/bin/plutil -extract status raw -o - "$WORK/notary.json" | grep -qx Accepted \
+  [ "$(/usr/bin/plutil -extract status raw -o - "$WORK/notary.json")" = Accepted ] \
     || { echo "release.sh: notarization of $1 was not accepted (xcrun notarytool log <id> --keychain-profile ...)" >&2; exit 1; }
 }
 

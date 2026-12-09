@@ -74,3 +74,8 @@ Recurring problems and the fix that was confirmed for them go here.
   when another test opens a file in between. Check the object
   instead: `sysstate`'s kqueue test registers its own `EVFILT_USER` event and expects triggering it
   to fail after the drop.
+- In scripts with `set -o pipefail`, never test a command's output with `cmd | grep -q …`:
+  `grep -q` exits at the first match, the writer gets SIGPIPE and the whole pipeline fails, so
+  the test reads "not found". `release.sh` stopped with "no hardened runtime" on an app whose
+  signature had `flags=0x10000(runtime)`. Read the output into a variable first (`SIG=$(cmd)`)
+  and match it with `case` or `[[ … == *…* ]]`.
