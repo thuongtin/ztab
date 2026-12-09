@@ -935,15 +935,35 @@ impl Asks {
 
 /// Index of the window the user is in, among z-sorted windows (`z_index` == position).
 ///
+/// What an `AXFocusedWindow` read found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen<T> {
+    /// This window has focus.
+    Window(T),
+    /// The app has no focused window.
+    NoWindow,
+    /// The app has a focused window whose id cannot be read (the id function is missing).
+    Unidentified,
+}
+
 /// What an `AXFocusedWindow` read says: `has_window` an element came back, `id` its window id,
 /// `can_map` ids can be read at all. A focused window whose id cannot be read because the id
-/// function is missing is unknown (`None`), so the model keeps using its CoreGraphics stand-in
-/// rather than concluding the app has no focused window.
-fn focus_reading(has_window: bool, id: Option<u32>, can_map: bool) -> Option<Option<u32>> {
+/// function is missing is [`Seen::Unidentified`], so the model falls back to its CoreGraphics
+/// stand-in rather than concluding the app has no focused window.
+fn focus_reading(has_window: bool, id: Option<u32>, can_map: bool) -> Seen<u32> {
     match (has_window, id) {
-        (_, Some(wid)) => Some(Some(wid)),
-        (true, None) if !can_map => None,
-        _ => Some(None),
+        (_, Some(wid)) => Seen::Window(wid),
+        (true, None) if !can_map => Seen::Unidentified,
+        _ => Seen::NoWindow,
+    }
+}
+
+/// `f` without the window element.
+fn seen_id<E>(f: &Seen<(u32, E)>) -> Seen<u32> {
+    match f {
+        Seen::Window((wid, _)) => Seen::Window(*wid),
+        Seen::NoWindow => Seen::NoWindow,
+        Seen::Unidentified => Seen::Unidentified,
     }
 }
 
@@ -1455,6 +1475,32 @@ impl State {
         if key_changed && self.active_pid == Some(own_pid) {
             let cur = self.own_focus().map(|w| (w, own_pid));
             self.set_current(cur, false);
+        }
+    }
+
+    /// An app thread reports what an `AXFocusedWindow` read found.
+    fn apply_seen(&mut self, pid: i32, epoch_: u64, seen: Seen<u32>) {
+        match seen {
+            Seen::Window(wid) => self.apply_focus(pid, epoch_, Some(wid), true),
+            Seen::NoWindow => self.apply_focus(pid, epoch_, None, true),
+            Seen::Unidentified => self.apply_unidentified_focus(pid, epoch_),
+        }
+    }
+
+    /// The app has a focused window but its id cannot be read. Within the switch grace the window
+    /// ZTab switched to stays current (the read may predate the switch); after it, the model
+    /// forgets which window the app has focused, so the CoreGraphics stand-in (the active app's
+    /// topmost window) decides and a window the user clicked meanwhile becomes current. The switch
+    /// stays in the MRU history.
+    fn apply_unidentified_focus(&mut self, pid: i32, epoch_: u64) {
+        if self.in_grace(pid).is_some() {
+            return;
+        }
+        let Some(app) = self.app(pid, epoch_) else { return };
+        app.focused = None;
+        app.focus_known = false;
+        if self.active_pid == Some(pid) {
+            self.set_current(None, false);
         }
     }
 
@@ -2279,35 +2325,44 @@ impl AppCtx {
         Some(wid)
     }
 
-    /// `AXFocusedWindow` of the app: Some(Some(wid, el)), Some(None) for "no focused window",
-    /// None when the app did not answer.
-    /// The app's focused window: `Some(Some(..))` one, `Some(None)` none, `None` unknown.
-    fn read_focus(&self) -> Option<Option<(u32, CFRetained<AXUIElement>)>> {
+    /// The app's focused window (with its element), or `None` when the app did not answer.
+    fn read_focus(&self) -> Option<Seen<(u32, CFRetained<AXUIElement>)>> {
         match windows::ax_attr_res(&self.app, "AXFocusedWindow") {
             Ok(v) => {
                 let w = v.downcast::<AXUIElement>().ok();
                 let id = w.as_ref().and_then(|w| windows::ax_window_id(w));
-                focus_reading(w.is_some(), id, windows::can_map_window_ids()).map(|f| f.zip(w))
+                Some(match (focus_reading(w.is_some(), id, windows::can_map_window_ids()), w) {
+                    (Seen::Window(wid), Some(w)) => Seen::Window((wid, w)),
+                    (Seen::Unidentified, _) => Seen::Unidentified,
+                    _ => Seen::NoWindow,
+                })
             }
-            Err(AXError::NoValue) | Err(AXError::AttributeUnsupported) => Some(None),
+            Err(AXError::NoValue) | Err(AXError::AttributeUnsupported) => Some(Seen::NoWindow),
             Err(_) => None,
         }
     }
 
     fn refresh_focus(&self) {
         let Some(f) = self.read_focus() else { return };
-        if let Some((wid, el)) = &f
+        if let Seen::Window((wid, el)) = &f
             && !self.local.borrow().els.contains_key(wid)
         {
             self.add_window(el.clone(), false);
         }
-        self.report_focus(f.map(|(w, _)| w), true);
+        let mut st = self.shared.lock();
+        st.apply_seen(self.pid, self.epoch, seen_id(&f));
+        self.shared.flush(st);
+        self.focus_changed();
     }
 
     fn report_focus(&self, focus: Option<u32>, polled: bool) {
         let mut st = self.shared.lock();
         st.apply_focus(self.pid, self.epoch, focus, polled);
         self.shared.flush(st);
+        self.focus_changed();
+    }
+
+    fn focus_changed(&self) {
         // Focus changes reorder windows (CG z-order) and can swap tabs of a tab group.
         self.shared.mark_cg_dirty();
         self.schedule_scan(FOCUS_RESCAN_AFTER);
@@ -2544,8 +2599,8 @@ impl AppCtx {
             app.last_err = None;
             app.busy_since = None;
         }
-        if let Some(f) = focus {
-            s.apply_focus(self.pid, self.epoch, f.map(|(w, _)| w), true);
+        if let Some(f) = &focus {
+            s.apply_seen(self.pid, self.epoch, seen_id(f));
         }
         self.shared.flush(st);
     }
@@ -2603,10 +2658,35 @@ mod tests {
 
     #[test]
     fn a_focused_window_without_an_id_function_is_unknown() {
-        assert_eq!(focus_reading(true, Some(7), true), Some(Some(7)));
-        assert_eq!(focus_reading(true, None, true), Some(None), "id function present: not a window");
-        assert_eq!(focus_reading(true, None, false), None, "id function missing: unknown");
-        assert_eq!(focus_reading(false, None, false), Some(None), "no element: no focused window");
+        assert_eq!(focus_reading(true, Some(7), true), Seen::Window(7));
+        assert_eq!(focus_reading(true, None, true), Seen::NoWindow, "id function present: not a window");
+        assert_eq!(focus_reading(true, None, false), Seen::Unidentified, "id function missing");
+        assert_eq!(focus_reading(false, None, false), Seen::NoWindow, "no element: no focused window");
+    }
+
+    #[test]
+    fn without_window_ids_a_window_clicked_after_a_switch_becomes_current() {
+        // ZTab switched to 1; the user then clicked 2 (same app), which CG now lists first.
+        let mut st = state_with(&[(1, 10), (2, 10)]);
+        st.apps.get_mut(&10).unwrap().ready = true;
+        st.active_pid = Some(10);
+        st.note = Some(Note { pid: 10, wid: 1, at: Instant::now() });
+        st.apps.get_mut(&10).unwrap().focused = Some(1);
+        st.set_current(Some((1, 10)), true);
+
+        st.apply_seen(10, 1, Seen::Unidentified);
+        assert_eq!(st.current.map(|c| c.wid), Some(1), "within the grace the switch target stays");
+
+        st.note = Some(Note { pid: 10, wid: 1, at: Instant::now() - NOTE_GRACE });
+        st.apply_seen(10, 1, Seen::Unidentified);
+        assert!(st.current.is_none(), "past the grace the prediction is dropped");
+        assert!(st.used.contains_key(&1), "the switch stays in the MRU history");
+        let app = &st.apps[&10];
+        assert!(app.focused.is_none() && !app.focus_known);
+
+        // The snapshot then takes the active app's topmost window (2, first in the CG list).
+        let wins = vec![win(2, 10, 0), win(1, 10, 1)];
+        assert_eq!(pick_current(&wins, None, &st.used, Some(10), app.ready && app.focus_known), Some(0));
     }
 
     #[test]
