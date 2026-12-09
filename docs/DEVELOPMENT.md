@@ -19,6 +19,32 @@ ZTab installs a HID-level keyboard event tap that swallows Option+Tab and every 
 the switcher is open. Run GUI and end-to-end tests (`e2e*`, `bench_*`, `spike_*` binaries) in a
 disposable macOS VM, not on the machine you are typing on.
 
+## Performance
+
+Measure in the VM with the bench binaries against a running build, idle for a few seconds first:
+
+```sh
+bench_switcher holds.txt holds 30     # hold Option+Tab until the panel shows, release
+bench_switcher cycles.txt cycles 100  # hold, Tab through the tiles, release
+bench_churn churn.txt <scratch-dir> 5 20  # open and close windows between switches
+footprint <pid> | grep phys_footprint; ps -M -p <pid> | wc -l
+```
+
+`open_to_show_ms` includes the show delay (about 120 ms by default), so the cost of showing the
+panel is `show_ms`. Read `main thread stall` lines in `~/Library/Logs/ztab.log` after each run.
+
+Measured on 2026-12-09 in a macOS 27.2 VM (4 CPUs, 8 GB), medians with the max in brackets:
+
+| build | holds `show_ms` | cycles `show_ms` | `open_to_show_ms` | phys_footprint (peak) | threads |
+|---|---|---|---|---|---|
+| upstream v0.2.5 | 0.7 (1.6) | 0.7 (6.5) | 122.9 | 25 MB (32 MB) | 20 |
+| multi-display panel (#5) | 0.7 (1.3) | 0.7 (1.2) | 123.1 | 27 MB (31 MB) | 20 |
+| with distribution (#6) | 0.6 (5.4) | 1.1 (7.6) | 123.7 | 28 MB (35 MB) | 20 |
+
+`bench_churn` passed every round on all three. The window model runs one observer thread per app
+(512 KB stack); each costs about 40 KB of phys_footprint, so 40 apps cost about 1.6 MB. That is
+not worth merging the threads: a thread per app keeps one hung app from stalling the others.
+
 ## Lessons learned
 
 Recurring problems and the fix that was confirmed for them go here.

@@ -2492,4 +2492,100 @@ mod tests {
         assert_eq!(l.tiles[1].w, (th * MIN_ASPECT).round() + 2.0 * TILE_PAD);
         assert!(l.tiles[2].w.is_finite() && l.tiles[3].w.is_finite());
     }
+
+    mod layout_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Tiles grouped by app the way the switcher passes them: `(aspect, group)`, each group's
+        /// tiles adjacent. Aspects include values the layout clamps or replaces (0, NaN, huge).
+        fn tiles() -> impl Strategy<Value = Vec<(f64, usize)>> {
+            let aspect = prop_oneof![8 => 0.5f64..2.5, 1 => Just(0.0), 1 => Just(f64::NAN), 1 => Just(40.0)];
+            prop::collection::vec(prop::collection::vec(aspect, 1..6), 0..14).prop_map(|groups| {
+                groups.into_iter().enumerate().flat_map(|(g, a)| a.into_iter().map(move |a| (a, g))).collect()
+            })
+        }
+
+        proptest! {
+            /// Any window list on any display size: every tile laid out once, in order, without
+            /// overlaps, inside the panel, which stays within its limits; thumbnails shrink before
+            /// the panel scrolls, and scrolling or Up/Down always lands on a tile in view.
+            #[test]
+            fn layout_keeps_every_tile_once_in_order_and_in_bounds(
+                items in tiles(),
+                max_w in 400.0f64..8000.0,
+                max_h in 300.0f64..3000.0,
+                first in 0usize..20,
+                skip_mask in any::<u64>(),
+            ) {
+                let l = compute_layout(&items, max_w, max_h);
+                let n = items.len();
+                prop_assert_eq!(l.tiles.len(), n);
+                // Rows read left to right, top to bottom, give back the input order.
+                let flat: Vec<usize> = l.rows.iter().flatten().copied().collect();
+                prop_assert_eq!(flat, (0..n).collect::<Vec<_>>());
+                for (r, row) in l.rows.iter().enumerate() {
+                    prop_assert!(!row.is_empty());
+                    for &i in row {
+                        prop_assert_eq!(l.tile_row[i], r);
+                    }
+                    for p in row.windows(2) {
+                        prop_assert!(l.tiles[p[0]].x + l.tiles[p[0]].w <= l.tiles[p[1]].x, "overlap in row {}", r);
+                    }
+                }
+                // Within the panel limits (a single widest tile always fits in 400 points).
+                prop_assert!(l.width <= max_w.ceil() && l.height <= max_h.ceil(), "{}x{} for {}x{}", l.width, l.height, max_w, max_h);
+                for t in &l.tiles {
+                    prop_assert!(t.x >= 0.0 && t.x + t.w <= l.width && t.w > 0.0 && t.h > 0.0, "{:?} width {}", t, l.width);
+                }
+                prop_assert!((MIN_THUMB_H..=BASE_THUMB_H).contains(&l.thumb_h));
+                prop_assert!(l.visible_rows >= 1.min(l.rows.len()) && l.visible_rows <= l.rows.len().max(1));
+                if l.scrolls() {
+                    prop_assert_eq!(l.thumb_h, MIN_THUMB_H, "scrolls before the thumbnails reach their minimum");
+                } else {
+                    for t in &l.tiles {
+                        prop_assert!(t.y >= 0.0 && t.y + t.h <= l.height);
+                    }
+                }
+
+                let skip = |i: usize| i < 64 && skip_mask & (1 << i) != 0;
+                let shown = l.scrolled(first);
+                let top = first.min(l.max_first_row());
+                for i in 0..n {
+                    let row = l.tile_row[i];
+                    let in_view = row >= top && row < top + l.visible_rows;
+                    let t = shown.tiles[i];
+                    if in_view {
+                        // A tile in view is inside the panel and is hit at its center.
+                        prop_assert!(t.y >= 0.0 && t.y + t.h <= l.height, "{:?} height {}", t, l.height);
+                        prop_assert_eq!(shown.hit_test(t.cx(), t.cy()), Some(i));
+                    } else {
+                        prop_assert_eq!(t, Rect::default());
+                    }
+                    // Scrolling to a tile shows it.
+                    let f = l.first_row_showing(first, i);
+                    prop_assert!(f <= row && row < f + l.visible_rows.max(1));
+                    // A tile out of view is replaced by an open tile in view.
+                    match l.in_view_for(first, i, skip) {
+                        Some(j) => {
+                            prop_assert!(!in_view && !skip(j));
+                            prop_assert!(l.tile_row[j] >= top && l.tile_row[j] < top + l.visible_rows);
+                        }
+                        None => prop_assert!(
+                            in_view || l.rows[top..(top + l.visible_rows).min(l.rows.len())].iter().flatten().all(|&j| skip(j))
+                        ),
+                    }
+                    // Up / Down: an open tile in a row above / below, or the same tile.
+                    for dir in [-1isize, 1] {
+                        let j = l.vertical_neighbor(i, dir, skip);
+                        if j != i {
+                            prop_assert!(!skip(j));
+                            let (a, b) = (row as isize, l.tile_row[j] as isize);
+                            prop_assert!((b - a).signum() == dir, "{} -> {} going {}", i, j, dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
