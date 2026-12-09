@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.ztab.app</string>
+	<string>com.thuongtin.ztab</string>
 	<key>CFBundleName</key>
 	<string>ZTab</string>
 	<key>CFBundlePackageType</key>

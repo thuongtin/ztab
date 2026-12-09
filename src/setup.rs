@@ -668,11 +668,11 @@ mod tests {
         let exe = Path::new("/Applications/ZTab.app/Contents/MacOS/ztab");
         let args = vec!["--settings-dir".to_string(), "/tmp/a b".to_string()];
         assert_eq!(
-            relaunch_plan(Some("dev.ztab.app"), 501, exe, &args),
-            Relaunch::Kickstart { target: "gui/501/dev.ztab.app".into() }
+            relaunch_plan(Some("com.thuongtin.ztab"), 501, exe, &args),
+            Relaunch::Kickstart { target: "gui/501/com.thuongtin.ztab".into() }
         );
         // Opened through LaunchServices (or from a terminal): the same bundle, the same arguments.
-        let p = relaunch_plan(Some("application.dev.ztab.app.123.456"), 501, exe, &args);
+        let p = relaunch_plan(Some("application.com.thuongtin.ztab.123.456"), 501, exe, &args);
         assert_eq!(p, Relaunch::Open { bundle: "/Applications/ZTab.app".into(), args: args.clone() });
         assert_eq!(
             helper_command(&p).unwrap(),
@@ -744,7 +744,7 @@ mod tests {
         write_marker(&p, 1000.0, true).unwrap();
         assert_eq!(take_marker(&p, 2000.0), None);
         assert!(!p.exists(), "a stale marker is removed too");
-        assert!(marker_path().ends_with("dev.ztab.app.setup-reopen"));
+        assert!(marker_path().ends_with("com.thuongtin.ztab.setup-reopen"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

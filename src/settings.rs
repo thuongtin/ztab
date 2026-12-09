@@ -2,25 +2,30 @@
 //! tests), the start-at-login LaunchAgent, a writer thread and the single-instance lock.
 //!
 //! * Values ([`Settings`]): the show delay, the two shortcuts, and the switcher's display and
-//!   appearance. Stored as `key = value` lines in `~/Library/Application Support/ZTab/settings.conf`;
-//!   a missing file or line means the default, a bad line is ignored (and reported).
+//!   appearance. Stored as `key = value` lines in
+//!   `~/Library/Application Support/com.thuongtin.ztab/settings.conf`; a missing file or line means
+//!   the default, a bad line is ignored (and reported).
+//! * Fork: this is a fork of ZTab with its own bundle id and launchd label ([`AGENT_LABEL`]), so
+//!   it shares no file with the upstream ZTab ([`LEGACY_LABEL`]). At launch it takes over the
+//!   upstream settings and login agent once ([`Paths::migrate`]).
 //! * Isolation ([`Paths::from_args`]): `--settings-dir <dir>` (or the `ZTAB_SETTINGS_DIR`
 //!   environment variable) moves the settings file AND the login agent into `<dir>`
-//!   (`<dir>/settings.conf`, `<dir>/LaunchAgents/dev.ztab.app.plist`), and `launchctl` is never
+//!   (`<dir>/settings.conf`, `<dir>/LaunchAgents/com.thuongtin.ztab.plist`), and `launchctl` is never
 //!   run: tests can change everything without touching the user's ZTab.
-//! * Start at login: ZTab alone owns `~/Library/LaunchAgents/dev.ztab.app.plist`. Its presence is
+//! * Start at login: ZTab alone owns `~/Library/LaunchAgents/com.thuongtin.ztab.plist`. Its presence is
 //!   the setting (read from the file, never cached); [`Paths::login_state`] also checks that it
 //!   starts the running binary. The agent runs the binary inside the bundle
 //!   directly ([`agent_plist`]). The app only writes or deletes the file (launchd loads it at the
 //!   next login; unloading it now would kill a ZTab that launchd started). The command line
 //!   (`ztab --set-login on|off`, used by `scripts/install.sh --login`) also boots the job in or
 //!   out of launchd.
-//! * First launch ([`first_launch`]): ZTab turns its login item on by itself only on the very
-//!   first launch of an installed copy for this user, and records in the settings
-//!   (`login_item_offered`) that the question is settled, so it never does it again (see the rule
-//!   there). When the agent cannot be written it records `login_item_retry` instead and the next
-//!   launch tries again. These records edit their line of the settings file ([`Paths::record`]);
-//!   the rest of the file stays as it was.
+//! * First launch ([`first_launch`]): ZTab never turns its login item on by itself. On the very
+//!   first launch of an installed copy for this user it asks, in the Set up window ("Start ZTab
+//!   when I log in", ticked by default), and records in the settings (`login_item_offered`) that
+//!   the question is settled once it is answered ([`Paths::apply_login_answer`]), so it never asks
+//!   again (see the rule there). Until then the settings say `login_item_retry` and the next
+//!   launch asks again; so they do when the agent cannot be written. These records edit their
+//!   line of the settings file ([`Paths::record`]); the rest of the file stays as it was.
 //! * Disk writes happen on the `ztab-settings` thread ([`Writer`]); saves are coalesced.
 
 use std::io::Write as _;
@@ -32,8 +37,12 @@ use crate::hotkey::{Binding, Bindings, Which, validate, validate_alone};
 
 pub const DEFAULT_SHOW_DELAY_MS: u64 = 120;
 pub const MAX_SHOW_DELAY_MS: u64 = 300;
-/// launchd label and bundle id.
-pub const AGENT_LABEL: &str = "dev.ztab.app";
+/// launchd label and bundle id of this fork. It also names the settings folder, the instance
+/// lock and the socket, so this fork and the upstream ZTab never share a file.
+pub const AGENT_LABEL: &str = "com.thuongtin.ztab";
+/// The upstream ZTab's bundle id and launchd label, which this fork takes over from
+/// ([`Paths::migrate`]).
+pub const LEGACY_LABEL: &str = "dev.ztab.app";
 pub const ENV_SETTINGS_DIR: &str = "ZTAB_SETTINGS_DIR";
 
 /// Which display the switcher shows on.
@@ -293,6 +302,9 @@ pub fn serialize(s: &Settings) -> String {
 pub struct Paths {
     pub settings_file: PathBuf,
     pub agent_plist: PathBuf,
+    /// The upstream ZTab's settings file and login agent ([`Paths::migrate`]).
+    pub legacy_settings_file: PathBuf,
+    pub legacy_agent_plist: PathBuf,
     /// Test location: never run `launchctl`.
     pub isolated: bool,
 }
@@ -302,21 +314,29 @@ fn home() -> PathBuf {
 }
 
 impl Paths {
-    /// The user's real locations.
+    /// The user's real locations: `~/Library/Application Support/com.thuongtin.ztab/settings.conf`
+    /// and `~/Library/LaunchAgents/com.thuongtin.ztab.plist` (the upstream ZTab's are in
+    /// `Application Support/ZTab` and `dev.ztab.app.plist`).
     pub fn user() -> Paths {
         let h = home();
+        let agents = h.join("Library/LaunchAgents");
         Paths {
-            settings_file: h.join("Library/Application Support/ZTab/settings.conf"),
-            agent_plist: h.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")),
+            settings_file: h.join("Library/Application Support").join(AGENT_LABEL).join("settings.conf"),
+            agent_plist: agents.join(format!("{AGENT_LABEL}.plist")),
+            legacy_settings_file: h.join("Library/Application Support/ZTab/settings.conf"),
+            legacy_agent_plist: agents.join(format!("{LEGACY_LABEL}.plist")),
             isolated: false,
         }
     }
 
-    /// Everything inside `dir` (tests).
+    /// Everything inside `dir` (tests): the upstream ZTab's files are `<dir>/ZTab/settings.conf`
+    /// and `<dir>/LaunchAgents/dev.ztab.app.plist`.
     pub fn isolated(dir: &Path) -> Paths {
         Paths {
             settings_file: dir.join("settings.conf"),
             agent_plist: dir.join("LaunchAgents").join(format!("{AGENT_LABEL}.plist")),
+            legacy_settings_file: dir.join("ZTab/settings.conf"),
+            legacy_agent_plist: dir.join("LaunchAgents").join(format!("{LEGACY_LABEL}.plist")),
             isolated: true,
         }
     }
@@ -374,10 +394,79 @@ impl Paths {
 
     /// The program the login agent starts, when installed.
     pub fn login_program(&self) -> Option<String> {
-        let t = std::fs::read_to_string(&self.agent_plist).ok()?;
-        let args = t.split("<key>ProgramArguments</key>").nth(1)?;
-        let first = args.split("<string>").nth(1)?.split("</string>").next()?;
-        Some(xml_unescape(first))
+        plist_program(&std::fs::read_to_string(&self.agent_plist).ok()?)
+    }
+
+    /// Take over from the upstream ZTab (bundle id and launchd label [`LEGACY_LABEL`]), whose
+    /// files this fork does not share (see [`Paths::user`]):
+    ///
+    /// * its settings file is copied (not moved: an upstream copy may still use it) when this
+    ///   fork has none yet, without the record of a Screen Recording request (see
+    ///   [`for_this_bundle`]);
+    /// * its login agent, when it starts `program` (this binary, installed in place of the
+    ///   upstream copy), is replaced by this fork's agent for the same binary: written first,
+    ///   then the old file is deleted (the old job stays loaded until logout; unloading it now
+    ///   would kill a ZTab it started). An agent that starts another binary belongs to another
+    ///   copy and stays.
+    ///
+    /// Run at launch while holding the instance lock, before the settings are read: a few `stat`s
+    /// when there is nothing to do, so the first-launch rule then finds what was taken over.
+    pub fn migrate(&self, program: &str) -> Migration {
+        self.migrate_for(program, true)
+    }
+
+    /// [`Paths::migrate`] for a start-at-login choice made now (`ztab --set-login`, before this
+    /// fork's settings file may exist): `login` false retires the upstream agent for this binary
+    /// without writing this fork's, so an explicit off is not undone by the next launch's take-over.
+    pub fn migrate_for(&self, program: &str, login: bool) -> Migration {
+        let mut m = Migration::default();
+        let (old, new) = (&self.legacy_settings_file, &self.settings_file);
+        if !exists(new) && exists(old) {
+            let copied = std::fs::read_to_string(old).and_then(|text| {
+                new.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+                std::fs::write(new, for_this_bundle(&text))
+            });
+            match copied {
+                Ok(()) => m.done.push(format!(
+                    "copied the settings of {LEGACY_LABEL} ({}) to {}",
+                    old.display(),
+                    new.display()
+                )),
+                Err(e) => m.errors.push(format!("could not copy {} to {}: {e}", old.display(), new.display())),
+            }
+        }
+        let old = &self.legacy_agent_plist;
+        if !exists(old) {
+            return m;
+        }
+        let starts = std::fs::read_to_string(old).ok().and_then(|t| plist_program(&t));
+        let canon = |p: &str| std::fs::canonicalize(p).ok();
+        let ours =
+            starts.as_deref().is_some_and(|s| s == program || (canon(s).is_some() && canon(s) == canon(program)));
+        if !ours {
+            m.done.push(format!(
+                "{} starts {}, not this binary: left as it is",
+                old.display(),
+                starts.as_deref().unwrap_or("nothing readable")
+            ));
+            return m;
+        }
+        if login && !exists(&self.agent_plist) {
+            if let Err(e) = self.set_login_file(true, program) {
+                m.errors.push(format!(
+                    "could not write {} ({e}): {} kept, so start at login still works",
+                    self.agent_plist.display(),
+                    old.display()
+                ));
+                return m;
+            }
+            m.done.push(format!("wrote {} for {program}", self.agent_plist.display()));
+        }
+        match std::fs::remove_file(old) {
+            Ok(()) => m.done.push(format!("deleted {} (it started this binary)", old.display())),
+            Err(e) => m.errors.push(format!("could not delete {}: {e}", old.display())),
+        }
+        m
     }
 
     /// Install (`on`) or remove the login agent file. Disk work: never on the main thread.
@@ -452,6 +541,31 @@ fn xml_escape(s: &str) -> String {
 
 fn xml_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+/// The upstream settings `text` as this fork's: without `screen_recording_requested`, which
+/// records a Screen Recording request macOS keeps per bundle id. This fork has not asked under its
+/// own id yet, so its first Grant click asks macOS (which adds it to the list) instead of opening
+/// System Settings on a list without it. Every other line, comments included, stays as it is.
+fn for_this_bundle(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != "screen_recording_requested"))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// The first program of a login agent's `ProgramArguments`.
+fn plist_program(text: &str) -> Option<String> {
+    let args = text.split("<key>ProgramArguments</key>").nth(1)?;
+    let first = args.split("<string>").nth(1)?.split("</string>").next()?;
+    Some(xml_unescape(first))
+}
+
+/// What [`Paths::migrate`] did, and what failed (for the log).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Migration {
+    pub done: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// The login agent: launchd runs ZTab's binary directly (no `open`, no LaunchServices round
@@ -532,10 +646,12 @@ pub struct PriorRun {
 }
 
 impl PriorRun {
-    /// Three `stat`s (microseconds; on the main thread at launch).
+    /// Four `stat`s (microseconds; on the main thread at launch). The upstream ZTab's lock file
+    /// counts too.
     pub fn capture(log: &Path) -> PriorRun {
         let rotated = PathBuf::from(format!("{}.1", log.display()));
-        PriorRun { log: exists(log) || exists(&rotated), lock_file: exists(&lock_path()) }
+        let lock_file = exists(&lock_path()) || exists(&user_temp_dir().join(format!("{LEGACY_LABEL}.lock")));
+        PriorRun { log: exists(log) || exists(&rotated), lock_file }
     }
 }
 
@@ -576,18 +692,18 @@ pub enum FirstLaunch {
     /// ZTab ran before for this user (the signs): the login item stays as it is, on or off (a
     /// user who turned it off keeps it off), and the question is recorded as settled.
     RanBefore(Vec<&'static str>),
-    /// The very first launch for this user (or a retry, see [`Settings::login_item_retry`]): turn
-    /// the login item on and record that; if the agent cannot be written, record a retry instead.
-    TurnOn,
+    /// The very first launch for this user (or a retry, see [`Settings::login_item_retry`]): ask
+    /// in the Set up window, and record a retry until the question is answered.
+    Ask,
 }
 
-/// The first-launch rule. ZTab turns its login item on by itself only on the very first launch of
-/// an installed copy for this user, so opening the app once (a Homebrew install, which cannot do
-/// it while installing) is enough:
+/// The first-launch rule. ZTab asks about its login item only on the very first launch of an
+/// installed copy for this user (the Set up window's "Start ZTab when I log in", ticked by
+/// default), and never turns it on without that answer:
 ///
-/// 1. `login_item_offered = true` in the settings: settled, nothing happens. Outcomes 3 and 4
-///    record it (4 only once the agent is written), and so do the Settings checkbox and
-///    `ztab --set-login on|off`.
+/// 1. `login_item_offered = true` in the settings: settled, nothing happens. Outcome 3 records
+///    it, so does the answer to 4 (once the agent is written, when the answer is yes), and so do
+///    the Settings checkbox and `ztab --set-login on|off`.
 /// 2. Not an installed copy ([`install_placement`]): nothing happens and nothing is recorded.
 /// 3. Any sign that ZTab ran before for this user: a file at the login agent's path, the settings
 ///    file, the settings folder, the log (`ztab.log` or `ztab.log.1`) or the single-instance lock
@@ -595,11 +711,13 @@ pub enum FirstLaunch {
 ///    question is recorded: a user who had turned it off (unticking deletes the agent and may
 ///    leave no settings file) never gets it back. In the isolated test mode only the settings
 ///    file and the agent file inside the test directory count (see [`Evidence::isolated`]). After
-///    a failed first launch (`login_item_retry = true`) only an agent file counts: the other
-///    traces are that launch's own.
-/// 4. Otherwise: the first launch. Turn the login item on (write the agent for this binary) and
-///    record it. When the agent cannot be written (an unwritable `~/Library/LaunchAgents`, a full
-///    disk), record `login_item_retry = true` instead, so the next launch tries again.
+///    a first launch whose question is still open (`login_item_retry = true`) only an agent file
+///    counts: the other traces are that launch's own.
+/// 4. Otherwise: the first launch. Record `login_item_retry = true` and ask. The answer records
+///    the question as settled (a yes writes the agent for this binary first). Until it comes (ZTab
+///    quit or restarted with the window open), and when the agent cannot be written (an
+///    unwritable `~/Library/LaunchAgents`, a full disk), `login_item_retry` stays, so the next
+///    launch asks again.
 ///
 /// The records are line edits of the settings file ([`Paths::record`]), so the rest of the file
 /// stays exactly as it was.
@@ -628,11 +746,11 @@ pub fn first_launch(ev: &Evidence, placement: Result<(), &'static str>) -> First
             signs.push("the instance lock file");
         }
     }
-    if signs.is_empty() { FirstLaunch::TurnOn } else { FirstLaunch::RanBefore(signs) }
+    if signs.is_empty() { FirstLaunch::Ask } else { FirstLaunch::RanBefore(signs) }
 }
 
 /// Whether `program` (this binary, as [`current_program`] names it) is an installed copy, the only
-/// kind that turns the login item on by itself: inside an app bundle; not run through App
+/// kind that asks about the login item at its first launch: inside an app bundle; not run through App
 /// Translocation (a downloaded copy opened where it lies, from a randomised read-only path); not on
 /// a mounted volume (`/Volumes/…`, such as a disk image) or a read-only file system
 /// (`read_only`); not a build's output (`target/debug|release/…`, or a bundle directly in a `dist`
@@ -677,7 +795,7 @@ pub fn read_only_volume(path: &str) -> bool {
 pub enum Record {
     /// Settled: `login_item_offered = true`, and no `login_item_retry` line.
     Settled,
-    /// Still open, tried again at the next launch: `login_item_retry = true`.
+    /// Still open, asked again at the next launch: `login_item_retry = true`.
     Retry,
 }
 
@@ -701,7 +819,7 @@ impl Record {
     pub fn describe(self) -> &'static str {
         match self {
             Record::Settled => "login_item_offered = true",
-            Record::Retry => "login_item_retry = true (the next launch tries again)",
+            Record::Retry => "login_item_retry = true (the next launch asks again)",
         }
     }
 }
@@ -736,7 +854,7 @@ pub fn edit_conf(text: &[u8], key: &str, value: Option<&str>) -> Vec<u8> {
     out
 }
 
-/// What [`Paths::apply_first_launch`] did with the login item.
+/// What [`Paths::apply_first_launch`] or [`Paths::apply_login_answer`] did with the login item.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LoginApplied {
     /// Not touched (nothing to do, or a file was already at the agent's path).
@@ -749,7 +867,7 @@ pub enum LoginApplied {
     Failed(String),
 }
 
-/// The result of [`Paths::apply_first_launch`].
+/// The result of [`Paths::apply_first_launch`] or [`Paths::apply_login_answer`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub login: LoginApplied,
@@ -770,7 +888,10 @@ impl Paths {
             retry: settings.login_item_retry,
             agent: exists(&self.agent_plist),
             settings_file: exists(&self.settings_file),
-            settings_folder: self.settings_file.parent().is_some_and(exists),
+            // The upstream ZTab's folder counts too: its user has run ZTab before.
+            settings_folder: [&self.settings_file, &self.legacy_settings_file]
+                .iter()
+                .any(|f| f.parent().is_some_and(exists)),
             prior,
             isolated: self.isolated,
         }
@@ -804,22 +925,37 @@ impl Paths {
         write_atomic(&self.settings_file, &new).map(|()| true).map_err(|e| format!("{file}: {e}"))
     }
 
-    /// Carry out a [`first_launch`] answer: `TurnOn` writes the login agent for `program` (unless
-    /// a file appeared at its path meanwhile: never overwrite one) and records `Settled`, or
-    /// `Retry` when the agent could not be written; `RanBefore` records `Settled`. It does not run
-    /// `launchctl`: launchd loads the agent at the next login, as when the Settings checkbox is
-    /// ticked (this ZTab runs already; loading the job now would start a second one, which would
-    /// exit at once). Disk work: never on the main thread.
-    pub fn apply_first_launch(&self, d: &FirstLaunch, program: &str) -> Applied {
+    /// Carry out a [`first_launch`] answer: `RanBefore` records `Settled`; `Ask` records `Retry`
+    /// (the question is open until [`Paths::apply_login_answer`]). It never writes the agent.
+    /// Disk work: never on the main thread.
+    pub fn apply_first_launch(&self, d: &FirstLaunch) -> Applied {
         let mut a = Applied::default();
         let record = match d {
             FirstLaunch::Settled | FirstLaunch::NotInstalled(_) => return a,
             FirstLaunch::RanBefore(_) => Record::Settled,
-            FirstLaunch::TurnOn if exists(&self.agent_plist) => {
-                a.done.push(format!("a file appeared at {} meanwhile: left as it is", self.agent_plist.display()));
-                Record::Settled
-            }
-            FirstLaunch::TurnOn => match self.set_login_file(true, program) {
+            FirstLaunch::Ask => Record::Retry,
+        };
+        self.record_into(&mut a, record);
+        a
+    }
+
+    /// The answer to the first launch's question (the Set up window's box): `on` writes the login
+    /// agent for `program` (unless a file appeared at its path meanwhile: never overwrite one) and
+    /// records `Settled`, or keeps `Retry` when the agent could not be written; `off` records
+    /// `Settled` and leaves the login item off. It does not run `launchctl`: launchd loads the
+    /// agent at the next login, as when the Settings checkbox is ticked (this ZTab runs already;
+    /// loading the job now would start a second one, which would exit at once). Disk work: never
+    /// on the main thread.
+    pub fn apply_login_answer(&self, on: bool, program: &str) -> Applied {
+        let mut a = Applied::default();
+        let record = if !on {
+            a.done.push("start at login not chosen: left off".into());
+            Record::Settled
+        } else if exists(&self.agent_plist) {
+            a.done.push(format!("a file is at {} already: left as it is", self.agent_plist.display()));
+            Record::Settled
+        } else {
+            match self.set_login_file(true, program) {
                 Ok(()) => {
                     a.login = LoginApplied::TurnedOn;
                     a.done.push(format!("wrote {} (program {program})", self.agent_plist.display()));
@@ -830,8 +966,14 @@ impl Paths {
                     a.login = LoginApplied::Failed(e.to_string());
                     Record::Retry
                 }
-            },
+            }
         };
+        self.record_into(&mut a, record);
+        a
+    }
+
+    /// Record `r` ([`Paths::record`]) and say so in `a`.
+    fn record_into(&self, a: &mut Applied, record: Record) {
         a.record = Some(record);
         match self.record(record) {
             Ok(changed) => a.done.push(format!(
@@ -842,7 +984,6 @@ impl Paths {
             )),
             Err(e) => a.errors.push(e),
         }
-        a
     }
 }
 
@@ -863,6 +1004,19 @@ pub fn cli_set_login(paths: &Paths, on: bool, program: &str) -> Result<String, S
         }
     };
     let agent = paths.agent_plist.to_string_lossy().into_owned();
+    // Take over from the upstream ZTab first, as a launch would: its settings are copied before
+    // the record below creates this fork's settings file (a launch never copies over an existing
+    // one), and its agent for this binary is replaced (on) or retired (off: a launch would turn
+    // it into this fork's agent and undo the choice).
+    let m = paths.migrate_for(program, on);
+    let took_over = match (m.done.is_empty(), m.errors.is_empty()) {
+        (true, true) => String::new(),
+        _ => format!(
+            "; took over from {LEGACY_LABEL}: {}{}",
+            m.done.join("; "),
+            if m.errors.is_empty() { String::new() } else { format!("; error: {}", m.errors.join("; ")) }
+        ),
+    };
     if !paths.isolated {
         // Unload whatever definition launchd holds (an older `open -g` one, or this one).
         let _ = launchctl(&["bootout", &format!("{domain}/{AGENT_LABEL}")]);
@@ -885,7 +1039,7 @@ pub fn cli_set_login(paths: &Paths, on: bool, program: &str) -> Result<String, S
         })?;
     }
     Ok(format!(
-        "start at login: {} ({}{}){record}",
+        "start at login: {} ({}{}){record}{took_over}",
         paths.login_state(program).describe(),
         paths.agent_plist.display(),
         if paths.isolated { ", isolated: launchctl not used" } else { "" }
@@ -1095,7 +1249,9 @@ mod tests {
         let p = Paths::isolated(&dir);
         assert!(p.isolated);
         assert_eq!(p.settings_file, dir.join("settings.conf"));
-        assert_eq!(p.agent_plist, dir.join("LaunchAgents/dev.ztab.app.plist"));
+        assert_eq!(p.agent_plist, dir.join("LaunchAgents/com.thuongtin.ztab.plist"));
+        assert_eq!(p.legacy_agent_plist, dir.join("LaunchAgents/dev.ztab.app.plist"));
+        assert_eq!(p.legacy_settings_file, dir.join("ZTab/settings.conf"));
         let (s, notes, existed) = p.load();
         assert_eq!((s, notes.len(), existed), (Settings::default(), 0, false));
         let s2 = Settings { show_delay_ms: 300, ..Settings::default() };
@@ -1114,8 +1270,11 @@ mod tests {
         assert_eq!(Paths::from_args(&args), Paths::isolated(Path::new("/tmp/x")));
         if std::env::var_os(ENV_SETTINGS_DIR).is_none() {
             assert_eq!(Paths::from_args(&["ztab".to_string()]), Paths::user());
-            assert!(Paths::user().settings_file.ends_with("Library/Application Support/ZTab/settings.conf"));
-            assert!(Paths::user().agent_plist.ends_with("Library/LaunchAgents/dev.ztab.app.plist"));
+            let u = Paths::user();
+            assert!(u.settings_file.ends_with("Library/Application Support/com.thuongtin.ztab/settings.conf"));
+            assert!(u.agent_plist.ends_with("Library/LaunchAgents/com.thuongtin.ztab.plist"));
+            assert!(u.legacy_settings_file.ends_with("Library/Application Support/ZTab/settings.conf"));
+            assert!(u.legacy_agent_plist.ends_with("Library/LaunchAgents/dev.ztab.app.plist"));
         }
     }
 
@@ -1124,7 +1283,8 @@ mod tests {
         let prog = "/Users/someone/Applications/Z & T <ab>.app/Contents/MacOS/ztab";
         let xml = agent_plist(prog);
         for needle in [
-            "<key>Label</key>\n\t<string>dev.ztab.app</string>",
+            "<key>Label</key>\n\t<string>com.thuongtin.ztab</string>",
+            "<key>AssociatedBundleIdentifiers</key>\n\t<array>\n\t\t<string>com.thuongtin.ztab</string>",
             "<key>RunAtLoad</key>\n\t<true/>",
             "<key>KeepAlive</key>\n\t<false/>",
             "<key>ProcessType</key>\n\t<string>Interactive</string>",
@@ -1164,7 +1324,7 @@ mod tests {
         std::fs::write(
             &p.agent_plist,
             agent_plist(prog)
-                .replace("<string>dev.ztab.app</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog"),
+                .replace("<string>com.thuongtin.ztab</string>\n\t<key>Prog", "<string>other</string>\n\t<key>Prog"),
         )
         .unwrap();
         assert!(!p.login_enabled());
@@ -1330,7 +1490,7 @@ mod tests {
     fn first_launch_rule() {
         use FirstLaunch::*;
         // A fresh user: no record, no agent, no settings, no log, no lock file.
-        assert_eq!(first_launch(&fresh(), Ok(())), TurnOn);
+        assert_eq!(first_launch(&fresh(), Ok(())), Ask);
         // Each sign of an earlier run alone keeps the login item as it is (and is recorded).
         let one = |f: fn(&mut Evidence)| {
             let mut e = fresh();
@@ -1368,7 +1528,7 @@ mod tests {
             prior: PriorRun { log: true, lock_file: true },
             ..fresh()
         };
-        assert_eq!(first_launch(&iso, Ok(())), TurnOn);
+        assert_eq!(first_launch(&iso, Ok(())), Ask);
         iso.settings_file = true;
         assert_eq!(first_launch(&iso, Ok(())), RanBefore(vec!["the settings file"]));
         iso.settings_file = false;
@@ -1394,8 +1554,9 @@ mod tests {
                 "the instance lock file"
             ])
         );
-        // A retry (the last first launch could not write the agent): its own traces do not count,
-        // an agent file still does, a record still settles it, and only an installed copy retries.
+        // A retry (the last first launch's question is still open, or the agent could not be
+        // written): its own traces do not count, an agent file still does, a record still settles
+        // it, and only an installed copy asks again.
         let retry = Evidence {
             retry: true,
             settings_file: true,
@@ -1403,15 +1564,15 @@ mod tests {
             prior: PriorRun { log: true, lock_file: true },
             ..fresh()
         };
-        assert_eq!(first_launch(&retry, Ok(())), TurnOn);
-        assert_eq!(first_launch(&Evidence { isolated: true, ..retry }, Ok(())), TurnOn);
+        assert_eq!(first_launch(&retry, Ok(())), Ask);
+        assert_eq!(first_launch(&Evidence { isolated: true, ..retry }, Ok(())), Ask);
         assert_eq!(first_launch(&Evidence { agent: true, ..retry }, Ok(())), RanBefore(vec!["a login agent file"]));
         assert_eq!(first_launch(&Evidence { recorded: true, ..retry }, Ok(())), Settled);
         assert_eq!(first_launch(&retry, Err("x")), NotInstalled("x"));
     }
 
     #[test]
-    fn only_an_installed_copy_turns_it_on() {
+    fn only_an_installed_copy_asks() {
         let ok = |p: &str| install_placement(p, false);
         assert_eq!(ok(APP), Ok(()));
         assert_eq!(ok("/Users/a/Applications/ZTab.app/Contents/MacOS/ztab"), Ok(()));
@@ -1444,6 +1605,133 @@ mod tests {
     }
 
     #[test]
+    fn migrate_takes_over_the_upstream_files() {
+        let dir = tmpdir("migrate");
+        let p = Paths::isolated(&dir);
+        let prog = dir.join("ZTab.app/Contents/MacOS/ztab");
+        std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        let prog = prog.to_string_lossy().into_owned();
+        // Nothing upstream: nothing to do.
+        assert_eq!(p.migrate(&prog), Migration::default());
+        // The upstream settings are copied, the upstream agent for this binary is replaced.
+        std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+        let upstream = "show_delay_ms = 250\nskip_screen_recording = true\n  screen_recording_requested = true\n";
+        std::fs::write(&p.legacy_settings_file, upstream).unwrap();
+        std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+        let legacy = agent_plist(&prog).replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (3, 0), "{m:?}");
+        let (taken, notes, _) = p.load();
+        assert_eq!((taken.show_delay_ms, taken.skip_screen_recording), (250, true), "{notes:?}");
+        // macOS keeps the Screen Recording request per bundle id: this one has not asked yet.
+        assert!(!taken.screen_recording_requested, "{m:?}");
+        assert_eq!(std::fs::read_to_string(&p.legacy_settings_file).unwrap(), upstream);
+        assert!(p.legacy_settings_file.exists(), "copied, not moved");
+        assert!(!p.legacy_agent_plist.exists());
+        assert!(p.login_enabled());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        // Done once: a second launch finds nothing left, and never overwrites this fork's settings.
+        std::fs::write(&p.legacy_settings_file, "show_delay_ms = 400\n").unwrap();
+        assert_eq!(p.migrate(&prog), Migration::default());
+        assert_eq!(p.load().0.show_delay_ms, 250);
+        // An upstream agent for this binary next to this fork's agent: only the old one goes.
+        std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (1, 0), "{m:?}");
+        assert!(!p.legacy_agent_plist.exists() && p.login_enabled());
+        // An upstream agent for another binary (another copy of ZTab) stays.
+        let other = agent_plist("/Applications/ZTab.app/Contents/MacOS/ztab").replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &other).unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (1, 0), "{m:?}");
+        assert_eq!(std::fs::read_to_string(&p.legacy_agent_plist).unwrap(), other);
+        // The upstream agent counts as this binary through a symbolic link too.
+        let link = dir.join("link-ztab");
+        std::os::unix::fs::symlink(&prog, &link).unwrap();
+        p.set_login_file(false, &prog).unwrap();
+        std::fs::write(&p.legacy_agent_plist, agent_plist(&link.to_string_lossy()).replace(AGENT_LABEL, LEGACY_LABEL))
+            .unwrap();
+        let m = p.migrate(&prog);
+        assert_eq!((m.done.len(), m.errors.len()), (2, 0), "{m:?}");
+        assert!(!p.legacy_agent_plist.exists());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_takes_over_the_upstream_files_first() {
+        let dir = tmpdir("cli-migrate");
+        let p = Paths::isolated(&dir);
+        let prog = dir.join("ZTab.app/Contents/MacOS/ztab");
+        std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        let prog = prog.to_string_lossy().into_owned();
+        let legacy = agent_plist(&prog).replace(AGENT_LABEL, LEGACY_LABEL);
+        let upstream = |p: &Paths| {
+            std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+            std::fs::write(&p.legacy_settings_file, "show_delay_ms = 250\n").unwrap();
+            std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+            std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        };
+        // Off (an installer's --no-login): the upstream settings are kept and the choice recorded
+        // in them; the upstream agent for this binary is retired, not turned into this fork's.
+        upstream(&p);
+        let line = cli_set_login(&p, false, &prog).unwrap();
+        assert!(line.contains("took over from"), "{line}");
+        let s = p.load().0;
+        assert_eq!((s.show_delay_ms, s.login_item_offered), (250, true));
+        assert!(!p.legacy_agent_plist.exists() && !p.login_enabled());
+        // A launch afterwards has nothing left to take over: the choice stays off.
+        assert_eq!(p.migrate(&prog), Migration::default());
+        assert!(!p.login_enabled());
+        // On (--login): the same, with this fork's agent for this binary.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(std::path::Path::new(&prog).parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        upstream(&p);
+        cli_set_login(&p, true, &prog).unwrap();
+        let s = p.load().0;
+        assert_eq!((s.show_delay_ms, s.login_item_offered), (250, true));
+        assert!(!p.legacy_agent_plist.exists());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        // An upstream agent for another copy stays, whatever the choice.
+        let other = agent_plist("/elsewhere/ZTab.app/Contents/MacOS/ztab").replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &other).unwrap();
+        cli_set_login(&p, false, &prog).unwrap();
+        assert_eq!(std::fs::read_to_string(&p.legacy_agent_plist).unwrap(), other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_keeps_the_upstream_agent_when_the_new_one_cannot_be_written() {
+        let dir = tmpdir("migrate-ro");
+        let p = Paths::isolated(&dir);
+        let prog = "/nowhere/ZTab.app/Contents/MacOS/ztab";
+        std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+        std::fs::write(&p.legacy_agent_plist, agent_plist(prog).replace(AGENT_LABEL, LEGACY_LABEL)).unwrap();
+        // This fork's agent goes inside a file: it cannot be written.
+        std::fs::write(dir.join("blocker"), b"a file, not a folder").unwrap();
+        let p = Paths { agent_plist: dir.join("blocker/agent.plist"), ..p };
+        let m = p.migrate(prog);
+        assert_eq!((m.done.len(), m.errors.len()), (0, 1), "{m:?}");
+        assert!(p.legacy_agent_plist.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upstream_settings_folder_is_evidence_of_a_prior_run() {
+        let dir = tmpdir("legacy-folder");
+        let p = Paths { settings_file: dir.join("new/settings.conf"), ..Paths::isolated(&dir) };
+        let s = Settings::default();
+        assert!(!p.first_launch_evidence(&s, PriorRun::default()).settings_folder);
+        std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+        assert!(p.first_launch_evidence(&s, PriorRun::default()).settings_folder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn first_launch_in_an_isolated_dir() {
         let dir = tmpdir("first");
         let p = Paths::isolated(&dir);
@@ -1457,8 +1745,18 @@ mod tests {
         let ev = p.first_launch_evidence(&s, prior);
         assert_eq!(ev, Evidence { settings_folder: true, prior, isolated: true, ..Evidence::default() });
         let d = first_launch(&ev, Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
-        let a = p.apply_first_launch(&d, &prog);
+        assert_eq!(d, FirstLaunch::Ask);
+        // Asking writes no agent: it records that the question is open.
+        let a = p.apply_first_launch(&d);
+        assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Retry), 0), "{a:?}");
+        assert!(!p.agent_plist.exists());
+        assert_eq!(p.login_state(&prog), LoginState::Off);
+        // Not answered (ZTab quit with the window open): the next launch asks again.
+        let (s1, _, _) = p.load();
+        assert_eq!((s1.login_item_offered, s1.login_item_retry), (false, true));
+        assert_eq!(first_launch(&p.first_launch_evidence(&s1, prior), Ok(())), FirstLaunch::Ask);
+        // Answered yes (the box as it comes, ticked): the agent for this binary, settled.
+        let a = p.apply_login_answer(true, &prog);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::TurnedOn, Some(Record::Settled), 0), "{a:?}");
         assert!(a.done[0].starts_with("wrote") && a.done[1].starts_with("recorded"), "{a:?}");
         assert_eq!(p.login_state(&prog), LoginState::On);
@@ -1474,6 +1772,16 @@ mod tests {
         assert_eq!(first_launch(&p.first_launch_evidence(&s3, prior), Ok(())), FirstLaunch::Settled);
         assert_eq!(p.login_state(&prog), LoginState::Off);
 
+        // Answered no (the box unticked): no agent, settled, never asked again.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(p.apply_first_launch(&FirstLaunch::Ask).record, Some(Record::Retry));
+        let a = p.apply_login_answer(false, &prog);
+        assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Settled), 0), "{a:?}");
+        assert!(!p.agent_plist.exists());
+        let (s5, _, _) = p.load();
+        assert_eq!((s5.login_item_offered, s5.login_item_retry), (true, false));
+        assert_eq!(first_launch(&p.first_launch_evidence(&s5, prior), Ok(())), FirstLaunch::Settled);
+
         // A directory with settings from an earlier version (no record) and no agent: ran before;
         // the agent is not written, the record is, as one more line.
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1482,7 +1790,7 @@ mod tests {
         let (s4, _, _) = p.load();
         let d = first_launch(&p.first_launch_evidence(&s4, prior), Ok(()));
         assert_eq!(d, FirstLaunch::RanBefore(vec!["the settings file"]));
-        let a = p.apply_first_launch(&d, &prog);
+        let a = p.apply_first_launch(&d);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Settled), 0), "{a:?}");
         assert!(!p.agent_plist.exists());
         assert_eq!(
@@ -1490,13 +1798,13 @@ mod tests {
             "show_delay_ms = 80\nlogin_item_offered = true\n"
         );
 
-        // A file that appears at the agent's path between the decision and the write is kept.
+        // A file that appears at the agent's path before the answer is kept.
         std::fs::remove_dir_all(&dir).unwrap();
         let d = first_launch(&p.first_launch_evidence(&Settings::default(), prior), Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
+        assert_eq!(d, FirstLaunch::Ask);
         std::fs::create_dir_all(p.agent_plist.parent().unwrap()).unwrap();
         std::fs::write(&p.agent_plist, "not ours").unwrap();
-        let a = p.apply_first_launch(&d, &prog);
+        let a = p.apply_login_answer(true, &prog);
         assert!(
             a.done[0].contains("left as it is")
                 && a.login == LoginApplied::Untouched
@@ -1508,14 +1816,14 @@ mod tests {
         // Settled and not-installed answers change nothing.
         std::fs::remove_dir_all(&dir).unwrap();
         for d in [FirstLaunch::Settled, FirstLaunch::NotInstalled("x")] {
-            assert_eq!(p.apply_first_launch(&d, &prog), Applied::default());
+            assert_eq!(p.apply_first_launch(&d), Applied::default());
             assert!(!dir.exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_failed_first_launch_is_retried() {
+    fn a_failed_answer_is_asked_again() {
         let dir = tmpdir("retry");
         let p = Paths::isolated(&dir);
         let prog = "/Applications/ZTab.app/Contents/MacOS/ztab";
@@ -1524,26 +1832,24 @@ mod tests {
         let agents = p.agent_plist.parent().unwrap().to_path_buf();
         std::fs::write(&agents, "not a folder").unwrap();
         let d = first_launch(&p.first_launch_evidence(&p.load().0, prior), Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
-        let a = p.apply_first_launch(&d, prog);
+        assert_eq!(d, FirstLaunch::Ask);
+        assert_eq!(p.apply_first_launch(&d).record, Some(Record::Retry));
+        let a = p.apply_login_answer(true, prog);
         let LoginApplied::Failed(e) = &a.login else { panic!("{a:?}") };
         assert!(!e.is_empty() && !e.contains('/'), "short, for the windows: {e}");
         assert_eq!(a.record, Some(Record::Retry));
         assert!(a.errors.len() == 1 && a.errors[0].starts_with("could not write"), "{a:?}");
-        // Not settled: the retry marker is recorded instead, and start at login is off.
+        // Not settled: the retry marker stays, and start at login is off.
         let (s, _, _) = p.load();
         assert_eq!((s.login_item_offered, s.login_item_retry), (false, true));
         assert_eq!(p.login_state(prog), LoginState::Off);
-        // The next launch tries again, although the settings file (the marker's) exists now.
+        // The next launch asks again, although the settings file (the marker's) exists now.
         let ev = p.first_launch_evidence(&s, prior);
         assert!(ev.settings_file && ev.retry);
-        assert_eq!(first_launch(&ev, Ok(())), FirstLaunch::TurnOn);
-        // Still failing: still open.
-        assert_eq!(p.apply_first_launch(&FirstLaunch::TurnOn, prog).record, Some(Record::Retry));
-        assert_eq!(first_launch(&p.first_launch_evidence(&p.load().0, prior), Ok(())), FirstLaunch::TurnOn);
+        assert_eq!(first_launch(&ev, Ok(())), FirstLaunch::Ask);
         // Fixed (the folder can be created): turned on, settled, the marker gone.
         std::fs::remove_file(&agents).unwrap();
-        let a = p.apply_first_launch(&FirstLaunch::TurnOn, prog);
+        let a = p.apply_login_answer(true, prog);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::TurnedOn, Some(Record::Settled), 0), "{a:?}");
         let text = std::fs::read_to_string(&p.settings_file).unwrap();
         assert!(text.contains("\nlogin_item_offered = true\n") && !text.contains("login_item_retry"), "{text}");

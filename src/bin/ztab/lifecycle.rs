@@ -547,7 +547,7 @@ pub(crate) fn first_launch_check(paths: &Paths, prior: settings::PriorRun) -> i3
     println!("first launch: {d:?} (program {program}; evidence {ev:?}; decided in {ms:.3} ms)");
     let mut code = 0;
     if paths.isolated {
-        let a = paths.apply_first_launch(&d, &program);
+        let a = paths.apply_first_launch(&d);
         println!(
             "applied: login item {:?}; record {:?}; {}",
             a.login,
@@ -661,5 +661,23 @@ fn hotkey_on_main(ev: HotkeyEvent, session: u64, at: Instant) {
 pub(crate) fn icons_ready() {
     if let Some(st) = state() {
         st.on_icons_ready();
+    }
+}
+
+/// Ask every running upstream ZTab ([`settings::LEGACY_LABEL`]) of this user to quit, as its own
+/// Quit menu item would (NSApplication `terminate:`); it does not wait. Main thread, at launch.
+pub(crate) fn quit_upstream_ztab() {
+    let id = objc2_foundation::NSString::from_str(settings::LEGACY_LABEL);
+    for app in objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).iter() {
+        if app.isTerminated() {
+            continue;
+        }
+        let pid = app.processIdentifier();
+        let asked = app.terminate();
+        log(&format!(
+            "upstream ZTab ({}) runs as pid {pid}: {}",
+            settings::LEGACY_LABEL,
+            if asked { "asked it to quit" } else { "could not ask it to quit" }
+        ));
     }
 }

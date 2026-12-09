@@ -984,7 +984,8 @@ fn find_title_prefix(el: &AXUIElement, prefix: &str, depth: usize) -> Option<Str
 /// bundle shares the bundle id, and LaunchServices may still list a suite that just exited).
 fn ztab_pid() -> Option<i32> {
     let me = std::process::id() as i32;
-    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("dev.ztab.app"));
+    let apps =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(ztab::settings::AGENT_LABEL));
     apps.iter()
         .filter(|a| !a.isTerminated())
         .map(|a| (a.processIdentifier(), a.launchDate().map(|d| d.timeIntervalSince1970()).unwrap_or(f64::MAX)))
@@ -1059,7 +1060,7 @@ fn read_secure_item(pid: i32) -> MenuRead {
 fn suite_e(_cx: &Ctx, out: &mut Out) {
     let me = std::process::id() as i32;
     let listed: Vec<String> =
-        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("dev.ztab.app"))
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(ztab::settings::AGENT_LABEL))
             .iter()
             .map(|a| {
                 let p = a.processIdentifier();
@@ -1070,7 +1071,7 @@ fn suite_e(_cx: &Ctx, out: &mut Out) {
                 )
             })
             .collect();
-    out.note(format!("(e) dev.ztab.app processes: {listed:?}; ZTab = {:?}", ztab_pid()));
+    out.note(format!("(e) {} processes: {listed:?}; ZTab = {:?}", ztab::settings::AGENT_LABEL, ztab_pid()));
     let Some(pid) = ztab_pid() else {
         out.check("e/secure input", false, "ZTab is not running".into());
         return;

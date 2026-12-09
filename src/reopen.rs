@@ -1,8 +1,8 @@
 //! Opening ZTab while it runs: one healthy ZTab, and something to see.
 //!
-//! Every ZTab that holds the single-instance lock (an exclusive `flock` on `dev.ztab.app.lock` in
+//! Every ZTab that holds the single-instance lock (an exclusive `flock` on `com.thuongtin.ztab.lock` in
 //! the user's temporary directory) also listens on a Unix socket next to it
-//! (`dev.ztab.app.sock`, mode 0600 in a directory only this user can enter; every connection is
+//! (`com.thuongtin.ztab.sock`, mode 0600 in a directory only this user can enter; every connection is
 //! checked with `getpeereid` on both sides). A ZTab that starts and finds the lock taken is a
 //! *second process*:
 //!
@@ -1956,8 +1956,8 @@ mod tests {
     #[test]
     fn launch_kinds() {
         let day = Some(86400.0);
-        assert_eq!(launch_kind(Some("dev.ztab.app"), &s(&["ztab"]), day), LaunchKind::Launchd);
-        assert_eq!(launch_kind(Some("application.dev.ztab.app.123.456"), &s(&["ztab"]), day), LaunchKind::ByHand);
+        assert_eq!(launch_kind(Some("com.thuongtin.ztab"), &s(&["ztab"]), day), LaunchKind::Launchd);
+        assert_eq!(launch_kind(Some("application.com.thuongtin.ztab.123.456"), &s(&["ztab"]), day), LaunchKind::ByHand);
         assert_eq!(launch_kind(None, &s(&["ztab"]), day), LaunchKind::ByHand);
         assert_eq!(launch_kind(None, &s(&["ztab"]), None), LaunchKind::ByHand, "no login record");
         assert_eq!(launch_kind(None, &s(&["ztab", "-psn_0_12345"]), day), LaunchKind::ByHand);
@@ -1972,7 +1972,10 @@ mod tests {
         // Right after login, an argument-free launch may be a login item: AtLogin (it still asks,
         // quietly). The window is short.
         assert_eq!(LOGIN_QUIET, Duration::from_secs(30));
-        assert_eq!(launch_kind(Some("application.dev.ztab.app.1.2"), &s(&["ztab"]), Some(10.0)), LaunchKind::AtLogin);
+        assert_eq!(
+            launch_kind(Some("application.com.thuongtin.ztab.1.2"), &s(&["ztab"]), Some(10.0)),
+            LaunchKind::AtLogin
+        );
         assert_eq!(
             launch_kind(None, &s(&["ztab", "--just-logged-in"]), Some(0.5)),
             LaunchKind::AtLogin,
@@ -1981,12 +1984,15 @@ mod tests {
         assert_eq!(launch_kind(None, &s(&["ztab"]), Some(40.0)), LaunchKind::ByHand, "40 s after login it is the user");
         assert_eq!(launch_kind(None, &s(&["ztab"]), Some(LOGIN_QUIET.as_secs_f64() + 1.0)), LaunchKind::ByHand);
         assert_eq!(launch_kind(None, &s(&["ztab", "--opened-by-hand"]), Some(10.0)), LaunchKind::ByHand);
-        assert_eq!(launch_kind(Some("dev.ztab.app"), &s(&["ztab"]), Some(10.0)), LaunchKind::Launchd);
+        assert_eq!(launch_kind(Some("com.thuongtin.ztab"), &s(&["ztab"]), Some(10.0)), LaunchKind::Launchd);
         assert_eq!(launch_kind(None, &s(&["ztab", "--background"]), Some(10.0)), LaunchKind::Scripted);
         assert!(just_logged_in(Some(0.0)) && just_logged_in(Some(29.0)));
         assert!(!just_logged_in(Some(30.0)) && !just_logged_in(None) && !just_logged_in(Some(-5.0)));
         // The login agent with test flags is still launchd's, unless forced.
-        assert_eq!(launch_kind(Some("dev.ztab.app"), &s(&["ztab", "--takeover-dry-run"]), day), LaunchKind::Launchd);
+        assert_eq!(
+            launch_kind(Some("com.thuongtin.ztab"), &s(&["ztab", "--takeover-dry-run"]), day),
+            LaunchKind::Launchd
+        );
         assert!(dry_run(&s(&["ztab", "--takeover-dry-run"]), None));
         assert!(dry_run(&s(&["ztab"]), Some("dry-run")));
         assert!(!dry_run(&s(&["ztab"]), Some("yes")));

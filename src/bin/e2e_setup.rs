@@ -414,7 +414,7 @@ fn main() {
     let expect = opt(&args, "--expect").unwrap_or_else(|| "11".into());
     let o = Opts {
         scratch: args.get(2).filter(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "/tmp".into()),
-        bundle_id: opt(&args, "--bundle-id").unwrap_or_else(|| "dev.ztab.app".into()),
+        bundle_id: opt(&args, "--bundle-id").unwrap_or_else(|| ztab::settings::AGENT_LABEL.into()),
         expect_ax: expect.starts_with('1'),
         expect_screen: expect.ends_with('1'),
         restart: args.iter().any(|a| a == "--restart"),
@@ -576,7 +576,10 @@ fn run(out: &mut Out, pid: i32, o: &Opts, dir_a: &str, used_finder: &mut bool) {
         );
         if o.expect_launchd {
             let uid = unsafe { libc::getuid() };
-            let p = Command::new("launchctl").args(["print", &format!("gui/{uid}/dev.ztab.app")]).output().unwrap();
+            let p = Command::new("launchctl")
+                .args(["print", &format!("gui/{uid}/{}", ztab::settings::AGENT_LABEL)])
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&p.stdout).to_string();
             let job_pid: Option<i32> = text.lines().find_map(|l| l.trim().strip_prefix("pid = ")?.parse().ok());
             out.check(

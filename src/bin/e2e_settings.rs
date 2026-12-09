@@ -5,9 +5,11 @@
 //!  A) the window opens from the status menu ("Settings…"): ZTab becomes the active app and the
 //!     window is in front;
 //!  B) the window behaves like any window in the switcher: with it key, ⌥Tab lists it as the
-//!     current window and preselects the next app's most recent window (scratch Finder window A;
-//!     the Settings window is ZTab's only window); a quick ⌥Tab goes to A; from A, the Settings
-//!     window comes right after all of Finder's windows, and stepping there switches back to it;
+//!     current window and preselects the window after it: ZTab's Set up window when a first
+//!     launch that asks about start at login left it open (ZTab's windows come together), and a
+//!     quick ⌥Tab goes there and a second one back; else the next app's most recent window
+//!     (scratch Finder window A), and a quick ⌥Tab goes to A. From A, the Settings window comes
+//!     right after all of Finder's windows, and stepping there switches back to it;
 //!  C) show delay: the slider set to 0 ms (mouse click at its left end) shows the panel at once,
 //!     300 ms (right end) shows it after 300 ms and not for a 200 ms hold;
 //!  D) recorder: while it captures, ⌥Tab does not open the switcher (it is recorded instead); a
@@ -21,16 +23,19 @@
 //!     switcher, ⌃F18 does not;
 //!  G) start at login in the isolated mode. First what ZTab's first launch did with the
 //!     directory, against an expectation this suite derives for itself (or takes from
-//!     `--expect-first-launch on|off|kept`, see `FirstLaunchExpect`): `on` (an installed ZTab, in
-//!     /Applications or ~/Applications, started without a settings file or an agent): the box is
-//!     ticked, the agent was written after ZTab started and runs its binary, and
-//!     `login_item_offered = true` is in the settings; `kept` (an agent older than ZTab's start,
+//!     `--expect-first-launch ask|off|kept`, see `FirstLaunchExpect`): `ask` (an installed ZTab, in
+//!     /Applications or ~/Applications, started without a settings file or an agent): it asks in
+//!     the Set up window and turns nothing on by itself, so the box is unticked, there is no
+//!     agent, and the settings say `login_item_retry = true` (the question is open), not
+//!     `login_item_offered = true`; `kept` (an agent older than ZTab's start,
 //!     such as `run_round.sh`'s STALE_AGENT one, or a settings file at its start): the agent is as
 //!     it was, the box shows whether it runs this binary, and the question is recorded; `off`
 //!     (not an installed copy: no bundle, target/ or dist/): no agent, unticked, nothing recorded.
 //!     Then the checkbox (unticked first when it is ticked) writes `<dir>/LaunchAgents/
-//!     dev.ztab.app.plist` (valid, runs ZTab's binary directly, replacing a stale agent) and
-//!     deletes it again; the real `~/Library/LaunchAgents/dev.ztab.app.plist` is not touched;
+//!     com.thuongtin.ztab.plist` (valid, runs ZTab's binary directly, replacing a stale agent) and
+//!     deletes it again, which answers an open question (`login_item_offered = true`, no
+//!     `login_item_retry`); the real settings and login agents (this fork's and the upstream
+//!     ZTab's) are not touched;
 //!  H) closing the window (its close button, through AX) while it is key gives the focus back
 //!     to the most recent window (A);
 //!  I) it cannot be minimized (minimizing runs the system's animation on ZTab's main thread for
@@ -41,7 +46,7 @@
 //! posted, and only while that scratch window or ZTab's own window is in front.
 //!
 //! Usage: `open -W -n -g <bundle> --args <out.txt> <scratch-dir> <settings-dir>
-//! [--expect-first-launch on|off|kept]`.
+//! [--expect-first-launch ask|off|kept]`.
 
 use ztab::windows;
 
@@ -270,6 +275,18 @@ fn settings_wid(pid: i32) -> Option<u32> {
         .map(|(wid, ..)| wid)
 }
 
+/// ZTab's Set up window id, while it is on screen: open at a first launch that asks about start
+/// at login (`FirstLaunch::Ask`), so it is ZTab's other window during the suite.
+fn setup_wid(pid: i32) -> Option<u32> {
+    windows::cg_window_list(CGWindowListOption::OptionOnScreenOnly)
+        .iter()
+        .filter_map(|d| windows::parse_cg(d))
+        .find(|(_, p, layer, _, _, name)| {
+            *p == pid && *layer == 0 && name.as_deref() == Some(ztab::setup_window::WINDOW_TITLE)
+        })
+        .map(|(wid, ..)| wid)
+}
+
 /// ZTab's open status menu: an on-screen window of `pid` at the pop-up menu level (101).
 fn menu_window_open(pid: i32) -> bool {
     windows::cg_window_list(CGWindowListOption::OptionOnScreenOnly)
@@ -281,7 +298,8 @@ fn menu_window_open(pid: i32) -> bool {
 /// The running ZTab: the oldest live process with ZTab's bundle id other than this one.
 fn ztab_pid() -> Option<i32> {
     let me = std::process::id() as i32;
-    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("dev.ztab.app"));
+    let apps =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(ztab::settings::AGENT_LABEL));
     apps.iter()
         .filter(|a| !a.isTerminated())
         .map(|a| (a.processIdentifier(), a.launchDate().map(|d| d.timeIntervalSince1970()).unwrap_or(f64::MAX)))
@@ -490,8 +508,9 @@ fn wait_settings(dir: &str, lines: &[&str]) -> bool {
 /// What ZTab's first launch should have done with the isolated login item (check G).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FirstLaunchExpect {
-    /// Turned on: ticked, an agent written after ZTab started that runs its binary, recorded.
-    On,
+    /// Asked in the Set up window: unticked, no agent, the question open (`login_item_retry`),
+    /// not recorded as settled.
+    Ask,
     /// Left as it was (ZTab ran before with this directory): the agent unchanged since before
     /// ZTab started (or none), the box ticked only if it runs this binary, recorded.
     Kept,
@@ -506,7 +525,7 @@ enum FirstLaunchExpect {
 /// ~/Applications: installed; outside an app bundle, or under target/ or dist/: not installed;
 /// anything else: unknown) and, for an installed copy, from what was there when ZTab started: an
 /// agent file older than ZTab's start (`pre_seeded`) or a settings file (`no file: defaults`
-/// missing from ZTab's settings line) means it ran before (`Kept`), nothing means `On`.
+/// missing from ZTab's settings line) means it ran before (`Kept`), nothing means `Ask`.
 fn first_launch_expect(
     flag: Option<&str>,
     bin: &str,
@@ -515,10 +534,10 @@ fn first_launch_expect(
     settings_existed: bool,
 ) -> FirstLaunchExpect {
     match flag {
-        Some("on") => return FirstLaunchExpect::On,
+        Some("ask") => return FirstLaunchExpect::Ask,
         Some("off") => return FirstLaunchExpect::Off,
         Some("kept") => return FirstLaunchExpect::Kept,
-        Some(v) => return FirstLaunchExpect::Unknown(format!("--expect-first-launch {v:?}: not on, off or kept")),
+        Some(v) => return FirstLaunchExpect::Unknown(format!("--expect-first-launch {v:?}: not ask, off or kept")),
         None => {}
     }
     let installed = bin.starts_with("/Applications/") || bin.starts_with(&format!("{home}/Applications/"));
@@ -527,12 +546,12 @@ fn first_launch_expect(
         FirstLaunchExpect::Off
     } else if !installed {
         FirstLaunchExpect::Unknown(format!(
-            "{bin} is neither in /Applications nor clearly a build; pass --expect-first-launch on|off|kept"
+            "{bin} is neither in /Applications nor clearly a build; pass --expect-first-launch ask|off|kept"
         ))
     } else if pre_seeded || settings_existed {
         FirstLaunchExpect::Kept
     } else {
-        FirstLaunchExpect::On
+        FirstLaunchExpect::Ask
     }
 }
 
@@ -643,7 +662,7 @@ fn main() {
     let Some(sdir) = args.get(3).cloned() else {
         let _ = writeln!(
             out.f,
-            "usage: e2e_settings <out> <scratch-dir> <settings-dir> [--expect-first-launch on|off|kept]\nRESULT FAIL"
+            "usage: e2e_settings <out> <scratch-dir> <settings-dir> [--expect-first-launch ask|off|kept]\nRESULT FAIL"
         );
         return;
     };
@@ -677,9 +696,9 @@ fn main() {
         return;
     }
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
-    let real_settings = home.join("Library/Application Support/ZTab/settings.conf");
-    let real_agent = home.join("Library/LaunchAgents/dev.ztab.app.plist");
-    let real_before = (file_or_missing(&real_settings), file_or_missing(&real_agent));
+    let real = ztab::settings::Paths::user();
+    let real_files = [&real.settings_file, &real.agent_plist, &real.legacy_settings_file, &real.legacy_agent_plist];
+    let real_before: Vec<_> = real_files.iter().map(|f| file_or_missing(f)).collect();
     let original_mouse = mouse_location();
     let dir_a = format!("{scratch}/settings-A");
     start_sentinel();
@@ -714,15 +733,16 @@ fn main() {
     let foreign = foreign_since(start);
     out.note(format!("keyboard events from outside this suite (user input) during it: {}: {foreign:?}", foreign.len()));
     out.check("no held session switched unexpectedly", unexpected.is_empty(), format!("{unexpected:?}"));
-    let real_after = (file_or_missing(&real_settings), file_or_missing(&real_agent));
+    let changed: Vec<String> = real_files
+        .iter()
+        .zip(&real_before)
+        .filter(|(f, before)| file_or_missing(f) != **before)
+        .map(|(f, _)| f.display().to_string())
+        .collect();
     out.check(
-        "the user's real settings file and login agent are untouched",
-        real_before == real_after,
-        format!(
-            "settings.conf same={} agent plist same={}",
-            real_before.0 == real_after.0,
-            real_before.1 == real_after.1
-        ),
+        "the user's real settings files and login agents are untouched",
+        changed.is_empty(),
+        format!("changed: {changed:?}"),
     );
     let stalls: Vec<String> = log_since(start)
         .into_iter()
@@ -788,6 +808,14 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         format!("all={rec_all:?} same={rec_same:?} delay={delay_label:?}"),
     );
 
+    // ZTab's other window: the Set up window, open when the first launch asks about start at
+    // login. ZTab's windows come together (the same app first), so it is the window right after
+    // the Settings window, and closing the Settings window gives it the focus. Without it the
+    // Settings window is ZTab's only window and the window after it is the next app's, A.
+    let setup = setup_wid(pid);
+    out.note(format!("ZTab's Set up window: {setup:?}"));
+    let after_sw = setup.unwrap_or(a);
+
     // B) Own window in the switcher.
     let (open, shown, _) = hold_and_cancel(OPTION, OPT, TAB, 500);
     let open_s = open.clone().unwrap_or_default();
@@ -795,17 +823,31 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let selected: Option<u32> = open_s.split(" wid=").nth(1).and_then(|m| m.split(' ').next()?.parse().ok());
     let listed =
         shown.as_deref().is_some_and(|l| l.contains(&format!("tiles={sw}:")) || l.contains(&format!(";{sw}:")));
-    // The Settings window is ZTab's only window: the window after it is the next app's most
-    // recent one, A.
     out.check(
-        "B/listed as the current window, the next app's most recent window (A) preselected",
-        open_s.contains("current=Some(") && mru_first == Some(sw) && selected == Some(a) && listed,
+        "B/listed as the current window, the window after it (the Set up window if open, else the next app's most recent, A) preselected",
+        open_s.contains("current=Some(") && mru_first == Some(sw) && selected == Some(after_sw) && listed,
         format!(
-            "mru_first={mru_first:?} selected={selected:?} listed={listed} open={:?}",
+            "mru_first={mru_first:?} selected={selected:?} (want {after_sw}) listed={listed} open={:?}",
             open_s.chars().take(220).collect::<String>()
         ),
     );
-    let c1 = quick_tap(OPTION, OPT, TAB);
+    // With the Set up window open, a quick ⌥Tab goes to it and a second one comes back to the
+    // Settings window (keeping it ZTab's most recent window); then stepping takes the switcher on
+    // to A (Finder's `open` may make a new window instead of fronting A).
+    let mut c0 = Vec::new();
+    if let Some(su) = setup {
+        let to_setup = quick_tap(OPTION, OPT, TAB);
+        let in_setup = wait_for(2.0, || (top_any().map(|x| x.0) == Some(su)).then_some(()));
+        let back = quick_tap(OPTION, OPT, TAB);
+        let in_sw = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw)).then_some(()));
+        out.check(
+            "B/quick ⌥Tab from the Settings window goes to the Set up window and back",
+            to_setup == vec![su] && in_setup.is_some() && back == vec![sw] && in_sw.is_some(),
+            format!("commits {to_setup:?} then {back:?}; front {:?}", top_any()),
+        );
+        c0 = step_to(OPTION, OPT, TAB, a).0;
+    }
+    let c1 = if setup.is_some() { c0 } else { quick_tap(OPTION, OPT, TAB) };
     let f1 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
     // Back from A: Finder's other windows (the user's own, if any) come first, then ZTab's
     // Settings window, the next app's most recent window. Step to it.
@@ -947,16 +989,25 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         format!("opened={opened} tab_events_at_session={passed} front={:?}", top_any()),
     );
     // To the Settings window by stepping with F18 (Finder's other windows come first), then a
-    // quick ⌃F18 from it (ZTab's only window) goes to the next app's most recent window, A.
+    // quick ⌃F18 from it goes to the window after it: ZTab's Set up window when it is open, else
+    // the next app's most recent window, A.
     let (c1, _, idx) = step_to(CONTROL, CTRL, F18, sw);
     let f1 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw) && frontmost_pid() == Some(pid)).then_some(()));
     let c2 = quick_tap(CONTROL, CTRL, F18);
-    let f2 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
+    let f2 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(after_sw)).then_some(()));
     out.check(
-        "E/⌃F18 steps to the Settings window; a quick ⌃F18 (⌃ released) goes back to A",
-        c1 == vec![sw] && f1.is_some() && c2 == vec![a] && f2.is_some(),
-        format!("commits {c1:?} (Settings window at index {idx:?}) then {c2:?}; front {:?}", top_any()),
+        "E/⌃F18 steps to the Settings window; a quick ⌃F18 (⌃ released) goes to the window after it (the Set up window if open, else A)",
+        c1 == vec![sw] && f1.is_some() && c2 == vec![after_sw] && f2.is_some(),
+        format!("commits {c1:?} (Settings window at index {idx:?}) then {c2:?} (want {after_sw}); front {:?}", top_any()),
     );
+    // The rest starts from A, as without the Set up window: step there.
+    if setup.is_some() {
+        let c = step_to(CONTROL, CTRL, F18, a).0;
+        if wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(())).is_none() {
+            out.check("E/A back in front", false, format!("commits {c:?} front {:?}", top_any()));
+            return;
+        }
+    }
 
     // F) Restore defaults (AXPress works with the window in the background).
     let pressed = ui.press("ztab.restore");
@@ -995,7 +1046,7 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
 
     // G) Start at login, isolated: first what ZTab's first launch did with the directory (see
     // `first_launch_expect`), then the checkbox.
-    let agent = format!("{sdir}/LaunchAgents/dev.ztab.app.plist");
+    let agent = format!("{sdir}/LaunchAgents/{}.plist", ztab::settings::AGENT_LABEL);
     let agent_path = std::path::Path::new(&agent);
     let bin = binary_path(pid);
     let execs_bin = |text: &str| {
@@ -1010,9 +1061,10 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let first =
         wait_for(3.0, || ui.el("ztab.login").and_then(|e| num_attr(&e, "AXValue")).filter(|v| *v == 0.0 || *v == 1.0));
     let recorded = settings_text(sdir).contains("\nlogin_item_offered = true\n");
+    let open_question = settings_text(sdir).contains("\nlogin_item_retry = true\n");
     let runs_bin = execs_bin(&agent_text);
     let first_launch_ok = match &expect {
-        FirstLaunchExpect::On => first == Some(1.0) && runs_bin && agent_mtime.is_some() && !pre_seeded && recorded,
+        FirstLaunchExpect::Ask => first == Some(0.0) && agent_mtime.is_none() && !recorded && open_question,
         FirstLaunchExpect::Kept => {
             first == Some(if runs_bin { 1.0 } else { 0.0 }) && (agent_mtime.is_none() || pre_seeded) && recorded
         }
@@ -1021,7 +1073,7 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     };
     out.note(format!(
         "G: first launch expected {expect:?} (flag {:?}, ZTab started at {:.3}, settings file then: {}): box={first:?} agent mtime={agent_mtime:?} \
-         pre_seeded={pre_seeded} runs the binary={runs_bin} recorded={recorded} -> {first_launch_ok}",
+         pre_seeded={pre_seeded} runs the binary={runs_bin} recorded={recorded} question open={open_question} -> {first_launch_ok}",
         fl.flag, fl.started_at, fl.settings_existed
     ));
     // A ticked box is unticked first, so the checkbox sequence below starts from off.
@@ -1052,6 +1104,7 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         first_launch_ok
             && untick_ok
             && settings_text(sdir).contains("\nlogin_item_offered = true\n")
+            && !settings_text(sdir).contains("\nlogin_item_retry = true\n")
             && before == Some(0.0)
             && enabled == Some(1.0)
             && pressed == Some(AXError::Success)
@@ -1071,7 +1124,8 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         ),
     );
 
-    // H) Close the window while it is key: the focus goes back to A.
+    // H) Close the window while it is key: the focus goes to ZTab's Set up window when it is
+    // open (it stays open after the question is answered in G), else back to A.
     let (c, _, _) = step_to(OPTION, OPT, TAB, sw);
     let key = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw) && frontmost_pid() == Some(pid)).then_some(()));
     if key.is_none() {
@@ -1082,14 +1136,24 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let close = ui.window().and_then(|w| attr(&w, "AXCloseButton")).and_then(|v| v.downcast::<AXUIElement>().ok());
     let pressed = close.as_deref().map(press);
     let gone = wait_for(2.0, || settings_wid(pid).is_none().then_some(()));
-    let back = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a) && frontmost_pid() != Some(pid)).then_some(()));
-    let logged = lines_with(t, "settings window closed: focusing");
+    let back = wait_for(2.0, || {
+        let top = top_any().map(|x| x.0);
+        match setup {
+            Some(su) => (top == Some(su) && frontmost_pid() == Some(pid)).then_some(()),
+            None => (top == Some(a) && frontmost_pid() != Some(pid)).then_some(()),
+        }
+    });
+    let logged = match setup {
+        Some(_) => lines_with(t, "settings window closed: the Set up window gets the focus"),
+        None => lines_with(t, "settings window closed: focusing"),
+    };
+    let logged_ok = match setup {
+        Some(_) => !logged.is_empty(),
+        None => logged.iter().any(|l| l.contains(&format!("wid={a} "))),
+    };
     out.check(
-        "H/closing it gives the focus back to the most recent window (A)",
-        pressed == Some(AXError::Success)
-            && gone.is_some()
-            && back.is_some()
-            && logged.iter().any(|l| l.contains(&format!("wid={a} "))),
+        "H/closing it gives the focus to ZTab's Set up window if open, else back to the most recent window (A)",
+        pressed == Some(AXError::Success) && gone.is_some() && back.is_some() && logged_ok,
         format!(
             "press={pressed:?} gone={} front={:?} frontmost_pid={:?} log={logged:?}",
             gone.is_some(),
@@ -1145,8 +1209,8 @@ mod tests {
         let app = "/Applications/ZTab.app/Contents/MacOS/ztab";
         let h = "/Users/a";
         // run_round.sh: a fresh, empty directory and the installed ZTab.
-        assert_eq!(expect(None, app, h, false, false), E::On);
-        assert_eq!(expect(None, "/Users/a/Applications/ZTab.app/Contents/MacOS/ztab", h, false, false), E::On);
+        assert_eq!(expect(None, app, h, false, false), E::Ask);
+        assert_eq!(expect(None, "/Users/a/Applications/ZTab.app/Contents/MacOS/ztab", h, false, false), E::Ask);
         // Its STALE_AGENT mode (an agent from before ZTab started), or a settings file then.
         assert_eq!(expect(None, app, h, true, false), E::Kept);
         assert_eq!(expect(None, app, h, true, true), E::Kept);
@@ -1156,7 +1220,8 @@ mod tests {
         assert_eq!(expect(None, "/Users/a/src/ztab/dist/ZTab.app/Contents/MacOS/ztab", h, true, true), E::Off);
         // Anything else needs the flag, which always wins.
         assert!(matches!(expect(None, "/Users/a/x/ZTab.app/Contents/MacOS/ztab", h, false, false), E::Unknown(_)));
-        assert_eq!(expect(Some("on"), "/Users/a/x/ZTab.app/Contents/MacOS/ztab", h, false, false), E::On);
+        assert_eq!(expect(Some("ask"), "/Users/a/x/ZTab.app/Contents/MacOS/ztab", h, false, false), E::Ask);
+        assert!(matches!(expect(Some("on"), app, h, false, false), E::Unknown(_)));
         assert_eq!(expect(Some("kept"), app, h, false, false), E::Kept);
         assert_eq!(expect(Some("off"), app, h, false, false), E::Off);
         assert!(matches!(expect(Some("yes"), app, h, false, false), E::Unknown(_)));
