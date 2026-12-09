@@ -1,9 +1,9 @@
 //! ZTab's settings: the values, their file, where it lives (with an isolated location for
 //! tests), the start-at-login LaunchAgent, a writer thread and the single-instance lock.
 //!
-//! * Values ([`Settings`]): the show delay and the two shortcuts. Stored as `key = value` lines
-//!   in `~/Library/Application Support/ZTab/settings.conf`; a missing file or line means the
-//!   default, a bad line is ignored (and reported).
+//! * Values ([`Settings`]): the show delay, the two shortcuts, and the switcher's display and
+//!   appearance. Stored as `key = value` lines in `~/Library/Application Support/ZTab/settings.conf`;
+//!   a missing file or line means the default, a bad line is ignored (and reported).
 //! * Isolation ([`Paths::from_args`]): `--settings-dir <dir>` (or the `ZTAB_SETTINGS_DIR`
 //!   environment variable) moves the settings file AND the login agent into `<dir>`
 //!   (`<dir>/settings.conf`, `<dir>/LaunchAgents/dev.ztab.app.plist`), and `launchctl` is never
@@ -36,11 +36,89 @@ pub const MAX_SHOW_DELAY_MS: u64 = 300;
 pub const AGENT_LABEL: &str = "dev.ztab.app";
 pub const ENV_SETTINGS_DIR: &str = "ZTAB_SETTINGS_DIR";
 
+/// Which display the switcher shows on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelScreen {
+    /// The display with the mouse pointer.
+    #[default]
+    Pointer,
+    /// The display with the focused window (the pointer's when no window is focused).
+    ActiveWindow,
+}
+
+impl PanelScreen {
+    pub const ALL: [PanelScreen; 2] = [PanelScreen::Pointer, PanelScreen::ActiveWindow];
+
+    pub fn to_conf(self) -> &'static str {
+        match self {
+            PanelScreen::Pointer => "pointer",
+            PanelScreen::ActiveWindow => "active_window",
+        }
+    }
+
+    pub fn parse_conf(v: &str) -> Option<PanelScreen> {
+        PanelScreen::ALL.into_iter().find(|p| p.to_conf() == v)
+    }
+
+    /// The Settings window's wording.
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelScreen::Pointer => "Display with the pointer",
+            PanelScreen::ActiveWindow => "Display with the active window",
+        }
+    }
+}
+
+/// The switcher's appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelLook {
+    /// Always dark.
+    #[default]
+    Dark,
+    /// Light or dark, as macOS is set.
+    System,
+}
+
+impl PanelLook {
+    pub const ALL: [PanelLook; 2] = [PanelLook::Dark, PanelLook::System];
+
+    pub fn to_conf(self) -> &'static str {
+        match self {
+            PanelLook::Dark => "dark",
+            PanelLook::System => "system",
+        }
+    }
+
+    pub fn parse_conf(v: &str) -> Option<PanelLook> {
+        PanelLook::ALL.into_iter().find(|p| p.to_conf() == v)
+    }
+
+    /// The Settings window's wording.
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelLook::Dark => "Dark",
+            PanelLook::System => "Match macOS",
+        }
+    }
+
+    /// For `Switcher::set_dark`: forced dark, or the system's.
+    pub fn forced_dark(self) -> Option<bool> {
+        match self {
+            PanelLook::Dark => Some(true),
+            PanelLook::System => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// How long ⌥Tab must be held before the switcher appears (0: at once).
     pub show_delay_ms: u64,
     pub hotkeys: Bindings,
+    /// The display the switcher shows on.
+    pub panel_screen: PanelScreen,
+    /// The switcher's appearance.
+    pub panel_look: PanelLook,
     /// The user chose "Skip Thumbnails" in the Set up ZTab window: a missing Screen Recording
     /// grant alone no longer opens it at launch. "Restore defaults" keeps it.
     pub skip_screen_recording: bool,
@@ -65,6 +143,8 @@ impl Default for Settings {
         Settings {
             show_delay_ms: DEFAULT_SHOW_DELAY_MS,
             hotkeys: Bindings::default(),
+            panel_screen: PanelScreen::default(),
+            panel_look: PanelLook::default(),
             skip_screen_recording: false,
             screen_recording_requested: false,
             login_item_offered: false,
@@ -76,10 +156,12 @@ impl Default for Settings {
 impl Settings {
     pub fn describe(&self) -> String {
         format!(
-            "show_delay_ms={} hotkey_all={} hotkey_same_app={} skip_screen_recording={} screen_recording_requested={} login_item_offered={}{}",
+            "show_delay_ms={} hotkey_all={} hotkey_same_app={} panel_screen={} panel_appearance={} skip_screen_recording={} screen_recording_requested={} login_item_offered={}{}",
             self.show_delay_ms,
             self.hotkeys.all.label(),
             self.hotkeys.same_app.label(),
+            self.panel_screen.to_conf(),
+            self.panel_look.to_conf(),
             self.skip_screen_recording,
             self.screen_recording_requested,
             self.login_item_offered,
@@ -87,8 +169,8 @@ impl Settings {
         )
     }
 
-    /// "Restore defaults": the default delay and shortcuts; the Set up window's choice, what ZTab
-    /// asked macOS for and the settled login-item question stay.
+    /// "Restore defaults": the default delay, shortcuts, display and appearance; the Set up
+    /// window's choice, what ZTab asked macOS for and the settled login-item question stay.
     pub fn restored(&self) -> Settings {
         Settings {
             skip_screen_recording: self.skip_screen_recording,
@@ -145,6 +227,14 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                     _ => s.login_item_retry = b,
                 }
             }
+            "panel_screen" => match PanelScreen::parse_conf(v) {
+                Some(p) => s.panel_screen = p,
+                None => notes.push(format!("panel_screen: not pointer or active_window: {v:?}")),
+            },
+            "panel_appearance" => match PanelLook::parse_conf(v) {
+                Some(p) => s.panel_look = p,
+                None => notes.push(format!("panel_appearance: not dark or system: {v:?}")),
+            },
             "hotkey_all" | "hotkey_same_app" => match Binding::parse_conf(v) {
                 Some(b) if k == "hotkey_all" => all = Some(b),
                 Some(b) => same = Some(b),
@@ -181,12 +271,16 @@ pub fn serialize(s: &Settings) -> String {
          show_delay_ms = {}\n\
          hotkey_all = {}\n\
          hotkey_same_app = {}\n\
+         panel_screen = {}\n\
+         panel_appearance = {}\n\
          skip_screen_recording = {}\n\
          screen_recording_requested = {}\n\
          login_item_offered = {}\n{}",
         s.show_delay_ms,
         s.hotkeys.all.to_conf(),
         s.hotkeys.same_app.to_conf(),
+        s.panel_screen.to_conf(),
+        s.panel_look.to_conf(),
         s.skip_screen_recording,
         s.screen_recording_requested,
         s.login_item_offered,
@@ -898,8 +992,12 @@ mod tests {
             screen_recording_requested: true,
             login_item_offered: true,
             login_item_retry: true,
+            panel_screen: PanelScreen::ActiveWindow,
+            panel_look: PanelLook::System,
         };
         assert_eq!(parse(&serialize(&s)), (s, vec![]));
+        assert!(serialize(&s).contains("\npanel_screen = active_window\npanel_appearance = system\n"));
+        assert!(serialize(&d).contains("\npanel_screen = pointer\npanel_appearance = dark\n"));
         assert_eq!(parse(&serialize(&d)), (d, vec![]));
         assert!(serialize(&s).contains("\nskip_screen_recording = true\nscreen_recording_requested = true\nlogin_item_offered = true\nlogin_item_retry = true\n"));
         // The retry marker is written only while it is set.
@@ -931,10 +1029,37 @@ mod tests {
             ),
             (d.show_delay_ms, d.hotkeys, true, true, true, true)
         );
+        assert_eq!((r.panel_screen, r.panel_look), (PanelScreen::Pointer, PanelLook::Dark));
         // The records in memory.
         let open = Settings { show_delay_ms: 7, login_item_retry: true, ..d };
         assert_eq!(Record::Settled.apply(&open), Settings { show_delay_ms: 7, login_item_offered: true, ..d });
         assert_eq!(Record::Retry.apply(&Settings { show_delay_ms: 7, ..d }), open);
+    }
+
+    #[test]
+    fn panel_options_parse_and_fall_back() {
+        let d = Settings::default();
+        assert_eq!((d.panel_screen, d.panel_look), (PanelScreen::Pointer, PanelLook::Dark));
+        assert_eq!(d.panel_look.forced_dark(), Some(true));
+        assert_eq!(PanelLook::System.forced_dark(), None);
+        let s = parse("panel_screen = active_window\npanel_appearance = system\n").0;
+        assert_eq!((s.panel_screen, s.panel_look), (PanelScreen::ActiveWindow, PanelLook::System));
+        for p in PanelScreen::ALL {
+            assert_eq!(PanelScreen::parse_conf(p.to_conf()), Some(p));
+        }
+        for p in PanelLook::ALL {
+            assert_eq!(PanelLook::parse_conf(p.to_conf()), Some(p));
+        }
+        let (s, notes) = parse("panel_screen = mouse\npanel_appearance = light\n");
+        assert_eq!(s, d);
+        assert_eq!(
+            notes,
+            vec![
+                "panel_screen: not pointer or active_window: \"mouse\"".to_string(),
+                "panel_appearance: not dark or system: \"light\"".to_string()
+            ]
+        );
+        assert!(d.describe().contains("panel_screen=pointer panel_appearance=dark"));
     }
 
     #[test]

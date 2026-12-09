@@ -35,8 +35,12 @@ It switches between *windows*, not apps.
 - **Start at login** turns itself on the first time you open ZTab (an installed copy, and only if
   ZTab never ran for you before); untick it in Settings to turn it off. See
   [First launch](#start-at-login-on-the-first-launch).
-- **Multiple displays**: the switcher opens on the screen under the mouse and lists windows from
-  every display.
+- **Multiple displays**: the switcher opens on the screen under the mouse (or, set in Settings,
+  the screen of the active window) and lists windows from every display. On a very wide display
+  the panel is at most 1600 pt wide.
+- **Many windows**: thumbnails shrink only down to 80 pt high; rows that still do not fit scroll
+  (the selection keeps its row in view, the trackpad or mouse wheel scrolls, a thin bar on the
+  right shows where you are). The panel keeps its size while it scrolls.
 - **Minimized windows, hidden apps, other Spaces and full-screen windows** are listed and can be
   switched to (restored / unhidden / Space switched; see the limitations for Spaces). A window is
   captured when it loses focus, so a minimized window shows a real thumbnail.
@@ -270,7 +274,9 @@ switcher session is open), so opening it takes a few milliseconds.
 | **Start ZTab at login** | Writes or deletes `~/Library/LaunchAgents/dev.ztab.app.plist` (see below). The checkbox is ticked when that file exists and starts this copy of ZTab. A file that starts another copy (the app was moved, or the box was ticked in a development build) or a program that no longer exists shows the box unticked, with a warning naming that program; ticking it points the file at this copy. |
 | **Switch between all windows** (default ⌥Tab) | Click the shortcut, then press the new one. |
 | **Switch between windows of the current app** (default ⌥`) | Same. |
-| **Restore defaults** | 120 ms, ⌥Tab, ⌥` (the login item, its first-launch record and the Set up window's *Skip Thumbnails* are left as they are). |
+| **Show the switcher on** (default *Display with the pointer*) | The display the panel opens on: the one under the mouse pointer, or the one that shows the center of the active window (the pointer's display when there is no active window, or its center is on no display). |
+| **Switcher appearance** (default *Dark*) | *Dark* keeps the panel dark whatever macOS uses; *Match macOS* follows the system's light or dark appearance, and the panel's colours follow a change while it is up. |
+| **Restore defaults** | 120 ms, ⌥Tab, ⌥`, pointer display, dark panel (the login item, its first-launch record and the Set up window's *Skip Thumbnails* are left as they are). |
 
 **Shortcuts** are a *hold* modifier plus a key: exactly one of ⌥, ⌘ or ⌃, held while the
 switcher is open (releasing it switches), and any key. ⇧ is never part of a shortcut: held as
@@ -298,6 +304,7 @@ some other way, the focus moves on as when it closes.)
 
 **Storage**: `~/Library/Application Support/ZTab/settings.conf`, a few `key = value` lines
 (`show_delay_ms = 120`, `hotkey_all = option+48`, `hotkey_same_app = option+50`,
+`panel_screen = pointer` or `active_window`, `panel_appearance = dark` or `system`,
 `skip_screen_recording = false`, `screen_recording_requested = false`, `login_item_offered = false`,
 and `login_item_retry = true` only while a first launch could not write the login agent;
 a shortcut is `<option|command|control>+<virtual keycode>`). Read once at launch (a fraction of a millisecond);

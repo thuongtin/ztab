@@ -13,6 +13,9 @@ impl State {
         {
             h.set_bindings(s.hotkeys);
         }
+        if before.panel_look != s.panel_look {
+            self.switcher.set_dark(s.panel_look.forced_dark());
+        }
         if before != s {
             log(&format!("settings: {why}: {}", s.describe()));
             self.writer.save(&self.paths, s, |p, _, r| match r {
@@ -401,6 +404,14 @@ impl State {
                 win.set_delay_label(ms);
                 let s = Settings { show_delay_ms: ms, ..*self.settings.borrow() };
                 self.apply_settings(s, "show delay");
+            }
+            SettingsEvent::Screen(p) => {
+                let s = Settings { panel_screen: p, ..*self.settings.borrow() };
+                self.apply_settings(s, "switcher display");
+            }
+            SettingsEvent::Look(l) => {
+                let s = Settings { panel_look: l, ..*self.settings.borrow() };
+                self.apply_settings(s, "switcher appearance");
             }
             SettingsEvent::Login(on) => self.set_login(on),
             SettingsEvent::Recorded(which, code, mods) => self.on_recorded(which, code, mods),

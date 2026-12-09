@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBezierPath, NSBitmapImageFileType, NSColor, NSCompositingOperation, NSEvent, NSFont,
@@ -97,8 +97,19 @@ pub const TILE_PAD_BOTTOM: f64 = 6.0;
 pub const SMALL_ICON: f64 = 18.0;
 /// Preferred thumbnail height.
 pub const BASE_THUMB_H: f64 = 140.0;
-/// Smallest thumbnail height we shrink to before giving up on fitting vertically.
-pub const MIN_THUMB_H: f64 = 26.0;
+/// Smallest thumbnail height the layout shrinks to; rows that still do not fit scroll.
+pub const MIN_THUMB_H: f64 = 80.0;
+/// Widest the panel gets, however wide the display (a 6K or ultra-wide display would otherwise
+/// spread a few tiles across a metre of screen).
+pub const MAX_PANEL_W: f64 = 1600.0;
+/// Share of the display's visible frame the panel may take, across and down.
+pub const PANEL_SCREEN_W: f64 = 0.9;
+pub const PANEL_SCREEN_H: f64 = 0.85;
+/// Point size of the tile titles.
+pub const LABEL_FONT: f64 = 13.0;
+/// Scroll indicator: width, and its gap to the panel's right edge.
+pub const SCROLL_BAR_W: f64 = 4.0;
+pub const SCROLL_BAR_INSET: f64 = 6.0;
 /// Thumbnail width clamp, as a multiple of thumbnail height.
 pub const MIN_ASPECT: f64 = 1.0;
 pub const MAX_ASPECT: f64 = 1.78;
@@ -160,6 +171,16 @@ pub struct Layout {
     pub rows: Vec<Vec<usize>>,
     /// Group background rects (one per run of a group within a row) with the group id.
     pub groups: Vec<(Rect, usize)>,
+    /// Rows the panel shows at once: all of them, unless they do not fit even at `MIN_THUMB_H`
+    /// (then the panel scrolls by whole rows, see [`Layout::scrolled`]).
+    pub visible_rows: usize,
+    /// Distance between the tops of two consecutive rows.
+    pub row_pitch: f64,
+}
+
+/// Largest panel (width, height) for a display whose visible frame is `w` x `h` points.
+pub fn panel_limits(w: f64, h: f64) -> (f64, f64) {
+    ((w * PANEL_SCREEN_W).min(MAX_PANEL_W), h * PANEL_SCREEN_H)
 }
 
 fn tile_w(aspect: f64, th: f64) -> f64 {
@@ -235,8 +256,9 @@ fn break_rows(items: &[(f64, usize)], th: f64, avail_w: f64) -> Rows {
 }
 
 /// Lay out tiles given `(aspect, group)` per tile, within a panel of at most
-/// `max_w` x `max_h` points. Shrinks the thumbnail height until everything fits
-/// vertically (down to `MIN_THUMB_H`).
+/// `max_w` x `max_h` points. Shrinks the thumbnail height until everything fits vertically, down
+/// to `MIN_THUMB_H`; past that the panel shows as many whole rows as fit and scrolls. Rects are
+/// in content coordinates (every row laid out); [`Layout::scrolled`] gives what the panel shows.
 pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout {
     if items.is_empty() {
         return Layout { width: 2.0 * PANEL_PAD, height: 2.0 * PANEL_PAD, thumb_h: BASE_THUMB_H, ..Default::default() };
@@ -257,14 +279,19 @@ pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout 
     let widths: Vec<f64> = rows.iter().map(|r| row_width(items, r, th)).collect();
     let content_w = widths.iter().cloned().fold(0.0, f64::max);
     let n = rows.len();
+    let pitch = row_h + ROW_GAP;
+    // Whole rows that fit (at least one, whatever `max_h`).
+    let fit = (((max_h - 2.0 * PANEL_PAD + ROW_GAP) / pitch).floor().max(1.0) as usize).min(n);
     let mut out = Layout {
         width: (content_w + 2.0 * PANEL_PAD).ceil(),
-        height: (2.0 * PANEL_PAD + n as f64 * row_h + (n as f64 - 1.0) * ROW_GAP).ceil(),
+        height: (2.0 * PANEL_PAD + fit as f64 * row_h + (fit as f64 - 1.0) * ROW_GAP).ceil(),
         thumb_h: th,
         tiles: vec![Rect::default(); items.len()],
         tile_row: vec![0; items.len()],
         rows: Vec::with_capacity(n),
         groups: Vec::new(),
+        visible_rows: fit,
+        row_pitch: pitch,
     };
     let th_tile = tile_h(th);
     for (r, row) in rows.iter().enumerate() {
@@ -290,6 +317,75 @@ pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout 
 }
 
 impl Layout {
+    /// Whether some rows are out of view (the panel scrolls).
+    pub fn scrolls(&self) -> bool {
+        self.visible_rows < self.rows.len()
+    }
+
+    /// Largest first visible row.
+    pub fn max_first_row(&self) -> usize {
+        self.rows.len().saturating_sub(self.visible_rows.max(1))
+    }
+
+    /// The first visible row that shows tile `idx`, moving as little as possible from `first`:
+    /// `first` itself when the tile's row is already in view.
+    pub fn first_row_showing(&self, first: usize, idx: usize) -> usize {
+        let first = first.min(self.max_first_row());
+        let Some(&row) = self.tile_row.get(idx) else { return first };
+        let shown = self.visible_rows.max(1);
+        if row < first {
+            row
+        } else if row >= first + shown {
+            row + 1 - shown
+        } else {
+            first
+        }
+    }
+
+    /// What the panel shows with `first` as its first visible row: the visible rows moved up into
+    /// the panel, every other tile an empty rect at the origin (hit by nothing, drawn by nothing),
+    /// the other rows' group backgrounds left out. `rows` and `tile_row` stay as they are.
+    pub fn scrolled(&self, first: usize) -> Layout {
+        if !self.scrolls() {
+            return self.clone();
+        }
+        let first = first.min(self.max_first_row());
+        let dy = first as f64 * self.row_pitch;
+        let top = PANEL_PAD - 0.5;
+        let bottom = self.height - PANEL_PAD + 0.5;
+        let shown = |r: &Rect| r.y - dy >= top && r.y - dy + r.h <= bottom;
+        let mut out = self.clone();
+        for (i, r) in out.tiles.iter_mut().enumerate() {
+            let row = self.tile_row[i];
+            *r = if row >= first && row < first + self.visible_rows {
+                Rect::new(r.x, r.y - dy, r.w, r.h)
+            } else {
+                Rect::default()
+            };
+        }
+        out.groups = self
+            .groups
+            .iter()
+            .filter(|(g, _)| shown(g))
+            .map(|&(g, id)| (Rect::new(g.x, g.y - dy, g.w, g.h), id))
+            .collect();
+        out
+    }
+
+    /// The scroll indicator's rect for `first` (flipped panel coordinates), when the panel scrolls:
+    /// a pill along the right edge, as tall as the share of rows in view.
+    pub fn scroll_bar(&self, first: usize) -> Option<Rect> {
+        if !self.scrolls() {
+            return None;
+        }
+        let n = self.rows.len() as f64;
+        let track = self.height - 2.0 * PANEL_PAD;
+        let first = first.min(self.max_first_row()) as f64;
+        let h = (track * self.visible_rows as f64 / n).max(2.0 * SCROLL_BAR_W).round();
+        let y = (PANEL_PAD + (track - h) * first / (n - self.visible_rows as f64)).round();
+        Some(Rect::new(self.width - SCROLL_BAR_INSET - SCROLL_BAR_W, y, SCROLL_BAR_W, h))
+    }
+
     /// Tile index under the point (flipped panel coordinates), if any.
     pub fn hit_test(&self, x: f64, y: f64) -> Option<usize> {
         self.tiles.iter().position(|r| r.contains(x, y))
@@ -326,7 +422,14 @@ impl Layout {
 #[derive(Default)]
 struct ViewState {
     tiles: Vec<Tile>,
+    /// Every row (content coordinates).
+    full: Layout,
+    /// What the panel shows: `full` scrolled to `first_row` (see [`Layout::scrolled`]).
     layout: Layout,
+    /// First visible row, when the rows do not all fit.
+    first_row: usize,
+    /// Scroll-wheel movement not yet turned into rows.
+    scroll_acc: f64,
     selected: usize,
     hovered: Option<usize>,
     pressed: Option<usize>,
@@ -538,6 +641,8 @@ fn labels_landed() {
 /// The layers of one tile.
 /// Opacity of a closed tile's label.
 const CLOSED_LABEL_ALPHA: f64 = 0.5;
+/// Scroll indicator opacity (of the label colour).
+const SCROLL_BAR_ALPHA: f64 = 0.35;
 
 /// Opacity of a tile's thumbnail: faded when minimized, more when closed.
 fn thumb_alpha(tile: &Tile) -> f64 {
@@ -580,6 +685,8 @@ struct Tree {
     tint: Retained<CALayer>,
     groups: Vec<Retained<CALayer>>,
     selection: Retained<CALayer>,
+    /// Scroll indicator (hidden while every row fits).
+    scroll: Retained<CALayer>,
     tiles: Vec<TileLayers>,
 }
 
@@ -594,6 +701,7 @@ struct Palette {
     accent: Retained<CGColor>,
     placeholder: Retained<CGColor>,
     thumb_edge: Retained<CGColor>,
+    scroll: Retained<CGColor>,
     /// The label text colour, resolved (a fixed colour, valid on any thread).
     text: Retained<CGColor>,
 }
@@ -686,8 +794,46 @@ define_class!(
                 cb(i);
             }
         }
+
+        /// Rows that do not fit scroll with the wheel or the trackpad, a whole row at a time.
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let rows = {
+                let mut st = self.ivars().state.borrow_mut();
+                if !st.full.scrolls() {
+                    return;
+                }
+                let step = if event.hasPreciseScrollingDeltas() { st.full.row_pitch / 2.0 } else { 1.0 };
+                let (rows, rest) = wheel_rows(st.scroll_acc + event.scrollingDeltaY(), step);
+                st.scroll_acc = rest;
+                rows
+            };
+            if rows != 0 {
+                self.scroll_rows(rows);
+            }
+        }
+
+        /// The appearance changed (system dark mode, or `set_dark`): the layer tree's colors are
+        /// resolved values, set again here.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            // SAFETY: NSView implements it (it does nothing; calling super is what AppKit expects).
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.redisplay();
+        }
     }
 );
+
+/// Scroll-wheel movement `acc` (points, or lines for a wheel without precise deltas; positive:
+/// towards the top) in rows of `step`: rows to move the first visible row by (negative: up), and
+/// what is left over.
+fn wheel_rows(acc: f64, step: f64) -> (isize, f64) {
+    if !acc.is_finite() || step <= 0.0 {
+        return (0, 0.0);
+    }
+    let n = (acc / step).trunc();
+    (-(n as isize), acc - n * step)
+}
 
 fn ns_rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -841,7 +987,7 @@ fn render_label(key: &LabelKey, color: &CGColor) -> Option<CFRetained<CGImage>> 
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&gc));
     // SAFETY: AppKit-provided font weight constants.
-    let font = NSFont::systemFontOfSize_weight(12.0, unsafe {
+    let font = NSFont::systemFontOfSize_weight(LABEL_FONT, unsafe {
         if key.selected { NSFontWeightMedium } else { NSFontWeightRegular }
     });
     let line_h = (font.ascender() - font.descender() + font.leading()).ceil();
@@ -929,6 +1075,7 @@ impl SwitcherView {
                     accent: cg(accent.clone()),
                     placeholder: cg(label.colorWithAlphaComponent(0.06)),
                     thumb_edge: cg(label.colorWithAlphaComponent(0.18)),
+                    scroll: cg(label.colorWithAlphaComponent(SCROLL_BAR_ALPHA)),
                     // Resolved here, in the view's appearance: a dynamic colour drawn later, outside
                     // this block, would take whatever appearance was current at launch.
                     text: cg(label),
@@ -963,7 +1110,10 @@ impl SwitcherView {
             let selection = mk(1.0);
             selection.setCornerRadius(10.0);
             selection.setBorderWidth(3.0);
-            Tree { tint, groups: Vec::new(), selection, tiles: Vec::new() }
+            let scroll = mk(5.0);
+            scroll.setCornerRadius(SCROLL_BAR_W / 2.0);
+            scroll.setHidden(true);
+            Tree { tint, groups: Vec::new(), selection, scroll, tiles: Vec::new() }
         });
         let pal = self.palette();
         let bounds = self.bounds();
@@ -1001,9 +1151,17 @@ impl SwitcherView {
             for l in tree.groups.iter().skip(st.layout.groups.len()) {
                 l.setHidden(true);
             }
+            match st.full.scroll_bar(st.first_row) {
+                Some(b) => {
+                    tree.scroll.setFrame(frame(b));
+                    tree.scroll.setBackgroundColor(Some(&pal.scroll));
+                    tree.scroll.setHidden(false);
+                }
+                None => tree.scroll.setHidden(true),
+            }
         }
         if all || sel.is_some() {
-            match st.layout.tiles.get(st.selected) {
+            match st.layout.tiles.get(st.selected).filter(|r| r.w > 0.0) {
                 Some(r) => {
                     tree.selection.setFrame(frame(*r));
                     tree.selection.setBackgroundColor(Some(&pal.accent_fill));
@@ -1060,6 +1218,13 @@ impl SwitcherView {
                 tree.tiles.push(tl);
             }
             let tl = &mut tree.tiles[i];
+            if r.w <= 0.0 {
+                // Scrolled out of view: hidden; a full sync brings it back with its images.
+                for l in [&tl.placeholder, &tl.icon, &tl.thumb, &tl.badge, &tl.label] {
+                    l.setHidden(true);
+                }
+                continue;
+            }
             let area = thumb_area(r, st.layout.thumb_h);
             let thumb_cg = tile
                 .thumb_cg
@@ -1256,6 +1421,30 @@ impl SwitcherView {
         view
     }
 
+    /// Bring everything on screen up to date (the layer tree, or a redraw).
+    fn redisplay(&self) {
+        if self.ivars().use_layers.get() {
+            self.sync_tree(None, None);
+        } else {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// Move the first visible row by `delta` rows (clamped), without changing the selection.
+    fn scroll_rows(&self, delta: isize) {
+        {
+            let mut st = self.ivars().state.borrow_mut();
+            let first = st.first_row.saturating_add_signed(delta).min(st.full.max_first_row());
+            if first == st.first_row {
+                return;
+            }
+            st.first_row = first;
+            st.layout = st.full.scrolled(first);
+            st.hovered = None;
+        }
+        self.redisplay();
+    }
+
     fn index_at(&self, event: &NSEvent) -> Option<usize> {
         let p = self.convertPoint_fromView(event.locationInWindow(), None);
         self.ivars().state.borrow().layout.hit_test(p.x, p.y)
@@ -1304,8 +1493,13 @@ impl SwitcherView {
             e.stroke();
         }
 
-        let title_font = NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightRegular });
-        let sel_font = NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightMedium });
+        if let Some(b) = st.full.scroll_bar(st.first_row).filter(|b| b.intersects(&dirty)) {
+            NSColor::labelColor().colorWithAlphaComponent(SCROLL_BAR_ALPHA).setFill();
+            rounded(b, SCROLL_BAR_W / 2.0).fill();
+        }
+
+        let title_font = NSFont::systemFontOfSize_weight(LABEL_FONT, unsafe { NSFontWeightRegular });
+        let sel_font = NSFont::systemFontOfSize_weight(LABEL_FONT, unsafe { NSFontWeightMedium });
         let label = NSColor::labelColor();
         let attrs = text_attrs(&title_font, &label, true);
         let sel_attrs = text_attrs(&sel_font, &label, true);
@@ -1315,7 +1509,7 @@ impl SwitcherView {
 
         for (i, tile) in st.tiles.iter().enumerate() {
             let Some(&r) = st.layout.tiles.get(i) else { break };
-            if !r.inset(-3.0).intersects(&dirty) {
+            if r.w <= 0.0 || !r.inset(-3.0).intersects(&dirty) {
                 continue;
             }
             let selected = i == st.selected;
@@ -1440,20 +1634,35 @@ fn mask_image(radius: f64) -> Retained<NSImage> {
     img
 }
 
+/// Index of the first of `frames` (x, y, w, h) that contains the point, edges included.
+pub fn frame_containing(frames: &[Rect], x: f64, y: f64) -> Option<usize> {
+    frames.iter().position(|f| x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h)
+}
+
+/// The screen containing a point in AppKit's global coordinates (bottom-left origin).
+fn screen_at(mtm: MainThreadMarker, p: NSPoint) -> Option<Retained<NSScreen>> {
+    let screens = NSScreen::screens(mtm);
+    let frames: Vec<Rect> = screens.iter().map(|s| Rect::from_ns(s.frame())).collect();
+    frame_containing(&frames, p.x, p.y).map(|i| screens.objectAtIndex(i))
+}
+
+/// A point in CoreGraphics global coordinates (top-left origin of the primary display) in
+/// AppKit's (bottom-left origin), given the primary display's height.
+pub fn cg_to_appkit(x: f64, y: f64, primary_h: f64) -> (f64, f64) {
+    (x, primary_h - y)
+}
+
 /// Screen containing the mouse cursor, else the main screen.
 fn target_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
-    let m = NSEvent::mouseLocation();
-    for s in NSScreen::screens(mtm).iter() {
-        let f = s.frame();
-        if m.x >= f.origin.x
-            && m.x <= f.origin.x + f.size.width
-            && m.y >= f.origin.y
-            && m.y <= f.origin.y + f.size.height
-        {
-            return Some(s);
-        }
-    }
-    NSScreen::mainScreen(mtm)
+    screen_at(mtm, NSEvent::mouseLocation()).or_else(|| NSScreen::mainScreen(mtm))
+}
+
+/// The screen containing a point in CoreGraphics global coordinates (a window's center, from its
+/// CG bounds), if any.
+pub fn screen_at_cg(mtm: MainThreadMarker, x: f64, y: f64) -> Option<Retained<NSScreen>> {
+    let primary_h = NSScreen::screens(mtm).firstObject()?.frame().size.height;
+    let (x, y) = cg_to_appkit(x, y, primary_h);
+    screen_at(mtm, NSPoint::new(x, y))
 }
 
 impl Switcher {
@@ -1574,6 +1783,7 @@ impl Switcher {
         if !on && let Some(t) = self.view.ivars().tree.borrow_mut().take() {
             t.tint.removeFromSuperlayer();
             t.selection.removeFromSuperlayer();
+            t.scroll.removeFromSuperlayer();
             for l in &t.groups {
                 l.removeFromSuperlayer();
             }
@@ -1598,6 +1808,12 @@ impl Switcher {
         self.show_on(tiles, selected, None);
     }
 
+    /// The screen containing `anchor` (CG global coordinates), else (`None`, or a point off every
+    /// screen) the screen with the mouse cursor, else the main screen.
+    pub fn screen_for(&self, anchor: Option<(f64, f64)>) -> Option<Retained<NSScreen>> {
+        anchor.and_then(|(x, y)| screen_at_cg(self.mtm, x, y)).or_else(|| target_screen(self.mtm))
+    }
+
     /// Like [`show`](Self::show), on `screen` (`None`: the screen with the mouse cursor).
     pub fn show_on(&self, tiles: Vec<Tile>, selected: usize, screen: Option<&NSScreen>) {
         self.place(tiles, selected, screen, false);
@@ -1608,7 +1824,9 @@ impl Switcher {
         if tiles.is_empty() {
             self.ivars_mut(|st| {
                 st.tiles.clear();
+                st.full = Layout::default();
                 st.layout = Layout::default();
+                st.first_row = 0;
                 st.selected = 0;
             });
             self.view.sync_tree(None, None);
@@ -1622,12 +1840,16 @@ impl Switcher {
             .or_else(|| target_screen(self.mtm).map(|s| s.visibleFrame()))
             .unwrap_or(ns_rect(0.0, 0.0, 1440.0, 900.0));
         let items: Vec<(f64, usize)> = tiles.iter().map(|t| (t.aspect, t.group)).collect();
-        let layout = compute_layout(&items, vf.size.width * 0.9, vf.size.height * 0.85);
-        let (w, h) = (layout.width, layout.height);
+        let (max_w, max_h) = panel_limits(vf.size.width, vf.size.height);
+        let full = compute_layout(&items, max_w, max_h);
+        let (w, h) = (full.width, full.height);
         self.ivars_mut(|st| {
             st.selected = selected.min(tiles.len() - 1);
+            st.first_row = full.first_row_showing(0, st.selected);
+            st.layout = full.scrolled(st.first_row);
+            st.full = full;
+            st.scroll_acc = 0.0;
             st.tiles = tiles;
-            st.layout = layout;
             st.hovered = None;
             st.pressed = None;
         });
@@ -1700,13 +1922,24 @@ impl Switcher {
             }
             let old = st.selected;
             st.selected = idx;
-            if !self.view.ivars().use_layers.get() {
-                self.view.invalidate_tile(st, old);
-                self.view.invalidate_tile(st, idx);
+            let first = st.full.first_row_showing(st.first_row, idx);
+            if first != st.first_row {
+                // Scrolls: everything moves.
+                st.first_row = first;
+                st.layout = st.full.scrolled(first);
+                None
+            } else {
+                if !self.view.ivars().use_layers.get() {
+                    self.view.invalidate_tile(st, old);
+                    self.view.invalidate_tile(st, idx);
+                }
+                Some((old, idx))
             }
-            (old, idx)
         };
-        self.view.sync_tree(None, Some(changed));
+        match changed {
+            Some(c) => self.view.sync_tree(None, Some(c)),
+            None => self.view.redisplay(),
+        }
     }
 
     pub fn selected(&self) -> usize {
@@ -1773,13 +2006,14 @@ impl Switcher {
         self.view.sync_tree(Some(idx), None);
     }
 
-    /// Session open: queue the tile labels for the screen the panel will show on (the mouse's),
-    /// selected and not, so the `ztab-labels` thread renders them during the show delay. Cheap
-    /// (a layout and a few hash lookups). Returns how many were queued.
-    pub fn prefetch_labels(&self, tiles: &[Tile]) -> usize {
-        let Some(screen) = target_screen(self.mtm) else { return 0 };
+    /// Session open: queue the tile labels for the screen the panel will show on (`None`: the
+    /// mouse's), selected and not, so the `ztab-labels` thread renders them during the show delay.
+    /// Cheap (a layout and a few hash lookups). Returns how many were queued.
+    pub fn prefetch_labels(&self, tiles: &[Tile], screen: Option<&NSScreen>) -> usize {
+        let Some(screen) = screen.map(|s| s.retain()).or_else(|| target_screen(self.mtm)) else { return 0 };
         let vf = screen.visibleFrame();
-        self.view.prefetch_labels(tiles, vf.size.width * 0.9, vf.size.height * 0.85, screen.backingScaleFactor())
+        let (max_w, max_h) = panel_limits(vf.size.width, vf.size.height);
+        self.view.prefetch_labels(tiles, max_w, max_h, screen.backingScaleFactor())
     }
 
     /// Diagnostics: the label bitmap tile `idx` shows (once rendered), and whether the panel's
@@ -1878,14 +2112,14 @@ impl Switcher {
     /// Index of the open window's tile above the selected one in the grid (clamps on the top row).
     pub fn index_above(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, -1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
+        st.full.vertical_neighbor(st.selected, -1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
     /// Index of the open window's tile below the selected one in the grid (clamps on the bottom
     /// row).
     pub fn index_below(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, 1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
+        st.full.vertical_neighbor(st.selected, 1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
     /// Render the current panel contents to a PNG at backing resolution. The live
@@ -1927,10 +2161,13 @@ impl Switcher {
             NSAppearance::appearanceNamed(name)
         });
         self.panel.setAppearance(app.as_deref());
-        self.view.setNeedsDisplay(true);
+        // AppKit also reports it (`viewDidChangeEffectiveAppearance`); this covers a panel that is
+        // not ordered in.
+        self.view.redisplay();
     }
 
-    /// Current layout (flipped panel coordinates).
+    /// What the panel shows (flipped panel coordinates): a tile scrolled out of view has an empty
+    /// rect.
     pub fn layout(&self) -> Layout {
         self.view.ivars().state.borrow().layout.clone()
     }
@@ -2021,6 +2258,117 @@ mod tests {
         for (i, r) in l.tiles.iter().enumerate() {
             assert_eq!(l.hit_test(r.cx(), r.cy()), Some(i));
         }
+    }
+
+    #[test]
+    fn panel_is_capped_on_wide_screens() {
+        assert_eq!(panel_limits(1512.0, 945.0), (1512.0 * PANEL_SCREEN_W, 945.0 * PANEL_SCREEN_H));
+        // A 6K display: width capped, height still a share of the screen.
+        assert_eq!(panel_limits(6016.0, 3384.0), (MAX_PANEL_W, 3384.0 * PANEL_SCREEN_H));
+        let it = items(&[30, 20, 10], 1.6);
+        let (mw, mh) = panel_limits(6016.0, 3384.0);
+        let l = compute_layout(&it, mw, mh);
+        assert!(l.width <= MAX_PANEL_W, "width {}", l.width);
+    }
+
+    #[test]
+    fn too_many_rows_scroll_instead_of_shrinking() {
+        let it = items(&[40, 30, 20, 20, 10], 1.6);
+        let (mw, mh) = panel_limits(1512.0, 945.0);
+        let full = compute_layout(&it, mw, mh);
+        assert!(full.thumb_h >= MIN_THUMB_H, "thumb {}", full.thumb_h);
+        assert!(full.scrolls(), "{} rows, {} visible", full.rows.len(), full.visible_rows);
+        assert!(full.height <= mh && full.width <= mw);
+        assert_eq!(full.max_first_row(), full.rows.len() - full.visible_rows);
+        for first in 0..=full.max_first_row() + 2 {
+            let shown = full.scrolled(first);
+            let first = first.min(full.max_first_row());
+            assert_eq!((shown.width, shown.height), (full.width, full.height));
+            for (i, r) in shown.tiles.iter().enumerate() {
+                let row = full.tile_row[i];
+                if row >= first && row < first + full.visible_rows {
+                    assert!(r.w > 0.0);
+                    assert!(r.y >= PANEL_PAD - 0.5 && r.y + r.h <= full.height - PANEL_PAD + 0.5, "tile {i} at {r:?}");
+                    assert_eq!(shown.hit_test(r.cx(), r.cy()), Some(i));
+                } else {
+                    assert_eq!(*r, Rect::default(), "tile {i} in row {row} should be hidden");
+                }
+            }
+            for (g, _) in &shown.groups {
+                assert!(g.y >= PANEL_PAD - 0.5 && g.y + g.h <= full.height - PANEL_PAD + 0.5);
+            }
+            // The indicator stays on the track and moves down as the view does.
+            let bar = full.scroll_bar(first).unwrap();
+            assert!(bar.y >= PANEL_PAD && bar.y + bar.h <= full.height - PANEL_PAD + 0.5, "{bar:?}");
+            assert!(bar.x + bar.w < full.width);
+        }
+        assert_eq!(full.scroll_bar(0).unwrap().y, PANEL_PAD);
+        let last = full.scroll_bar(full.max_first_row()).unwrap();
+        assert!((last.y + last.h - (full.height - PANEL_PAD)).abs() <= 1.0, "{last:?}");
+        // Nothing is hit at the origin, where the hidden tiles collapse.
+        assert_eq!(full.scrolled(0).hit_test(0.0, 0.0), None);
+    }
+
+    #[test]
+    fn scrolling_follows_the_selection_with_the_least_movement() {
+        let it = items(&[40, 30, 20, 20, 10], 1.6);
+        let (mw, mh) = panel_limits(1512.0, 945.0);
+        let l = compute_layout(&it, mw, mh);
+        let shown = l.visible_rows;
+        let in_row = |row: usize| l.rows[row][0];
+        let last = l.rows.len() - 1;
+        // Already in view: no movement.
+        assert_eq!(l.first_row_showing(0, in_row(shown - 1)), 0);
+        // One row below the view: scroll by one row.
+        assert_eq!(l.first_row_showing(0, in_row(shown)), 1);
+        // Wrap to the last tile, then back to the first.
+        assert_eq!(l.first_row_showing(0, it.len() - 1), l.max_first_row());
+        assert_eq!(l.first_row_showing(l.max_first_row(), 0), 0);
+        assert_eq!(l.first_row_showing(l.max_first_row(), in_row(last)), l.max_first_row());
+        // Out-of-range inputs clamp.
+        assert_eq!(l.first_row_showing(usize::MAX, usize::MAX), l.max_first_row());
+    }
+
+    #[test]
+    fn a_layout_that_fits_does_not_scroll() {
+        let it = items(&[4, 3, 2, 3], 1.6);
+        let l = compute_layout(&it, 1300.0, 900.0);
+        assert!(!l.scrolls());
+        assert_eq!(l.visible_rows, l.rows.len());
+        assert_eq!(l.scroll_bar(0), None);
+        assert_eq!(l.scrolled(3), l);
+        assert_eq!(l.first_row_showing(0, 11), 0);
+    }
+
+    #[test]
+    fn wheel_deltas_add_up_to_whole_rows() {
+        assert_eq!(wheel_rows(0.0, 1.0), (0, 0.0));
+        // Wheel up (positive delta) moves toward the first row.
+        assert_eq!(wheel_rows(2.5, 1.0), (-2, 0.5));
+        assert_eq!(wheel_rows(-3.0, 1.0), (3, 0.0));
+        let (n, rest) = wheel_rows(-130.0, 60.0);
+        assert_eq!((n, rest), (2, -10.0));
+        assert_eq!(wheel_rows(f64::NAN, 1.0), (0, 0.0));
+        assert_eq!(wheel_rows(5.0, 0.0), (0, 0.0));
+        assert_eq!(wheel_rows(f64::INFINITY, 1.0), (0, 0.0));
+    }
+
+    #[test]
+    fn screens_are_found_by_point() {
+        let frames = [
+            Rect::new(0.0, 0.0, 6016.0, 3384.0),
+            Rect::new(6016.0, 0.0, 2560.0, 1440.0),
+            Rect::new(-1920.0, 1000.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(frame_containing(&frames, 100.0, 100.0), Some(0));
+        assert_eq!(frame_containing(&frames, 7000.0, 1000.0), Some(1));
+        assert_eq!(frame_containing(&frames, -10.0, 1500.0), Some(2));
+        assert_eq!(frame_containing(&frames, 7000.0, 2000.0), None);
+        assert_eq!(frame_containing(&[], 0.0, 0.0), None);
+        // CG (top-left origin) to AppKit (bottom-left origin of the primary display).
+        assert_eq!(cg_to_appkit(10.0, 0.0, 3384.0), (10.0, 3384.0));
+        assert_eq!(cg_to_appkit(10.0, 3384.0, 3384.0), (10.0, 0.0));
+        assert_eq!(cg_to_appkit(-50.0, -200.0, 3384.0), (-50.0, 3584.0));
     }
 
     #[test]

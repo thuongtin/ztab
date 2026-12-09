@@ -47,7 +47,7 @@ use ztab::{
 
 use hotkey::{Binding, Hotkey, HotkeyEvent, HotkeyHandle, Mods, Which};
 use model::{ModelEvent, OwnWindow, Snapshot, WindowModel};
-use settings::{FirstLaunch, LoginApplied, Paths, Record, Settings, Writer};
+use settings::{FirstLaunch, LoginApplied, PanelScreen, Paths, Record, Settings, Writer};
 use settings_window::{MsgKind, SettingsEvent, SettingsWindow};
 use setup::{GrantAction, Perm, Polled, Primary};
 use setup_window::{SetupEvent, SetupWindow};
@@ -166,6 +166,9 @@ struct State {
     wins: RefCell<Vec<WinInfo>>,
     /// Tiles built for the current session but not shown yet (show is delayed).
     pending_tiles: RefCell<Option<Vec<Tile>>>,
+    /// The current session's panel shows on the display containing this point (CG global
+    /// coordinates: the focused window's center); `None`: the display with the mouse pointer.
+    panel_anchor: Cell<Option<(f64, f64)>>,
     /// Tile indices whose app icon was not loaded yet when the session opened.
     icon_missing: RefCell<HashSet<usize>>,
     /// Tile indices whose window was closed during the session: faded, skipped by Tab, never
@@ -376,6 +379,7 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
     switcher.set_layer_tree(mode.layers);
     switcher.set_keep_ordered_in(mode.keep);
     switcher.set_backing_8bit(mode.rgba8);
+    switcher.set_dark(settings.panel_look.forced_dark());
     let thumbs = Thumbnailer::new();
     thumbs.set_thumb_size(THUMB_MAX_W, THUMB_MAX_H);
     thumbs.set_on_update(|wid| {
@@ -393,6 +397,7 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
         usable_logged: Cell::new(false),
         wins: RefCell::new(Vec::new()),
         pending_tiles: RefCell::new(None),
+        panel_anchor: Cell::new(None),
         closed: RefCell::new(HashSet::new()),
         icon_missing: RefCell::new(HashSet::new()),
         selected: Cell::new(0),
