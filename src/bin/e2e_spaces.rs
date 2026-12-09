@@ -144,10 +144,7 @@ fn log_since(t: f64) -> Vec<(f64, String)> {
 }
 
 fn commits_since(t: f64) -> Vec<u32> {
-    log_since(t)
-        .iter()
-        .filter_map(|(_, m)| m.strip_prefix("commit: wid=")?.split(' ').next()?.parse().ok())
-        .collect()
+    log_since(t).iter().filter_map(|(_, m)| m.strip_prefix("commit: wid=")?.split(' ').next()?.parse().ok()).collect()
 }
 
 fn first_line_since(t: f64, prefix: &str) -> Option<(f64, String)> {
@@ -286,7 +283,9 @@ fn open_doc(path: &str) -> Option<windows::WinInfo> {
     // The title may or may not show the extension.
     let stem = std::path::Path::new(path).file_stem()?.to_string_lossy().to_string();
     let _ = Command::new("open").args(["-a", "TextEdit", path]).status();
-    wait_for(10.0, || windows::list_windows().into_iter().find(|w| w.app_name == "TextEdit" && w.title.starts_with(&stem)))
+    wait_for(10.0, || {
+        windows::list_windows().into_iter().find(|w| w.app_name == "TextEdit" && w.title.starts_with(&stem))
+    })
 }
 
 fn close_finder(dir: &str) {
@@ -368,7 +367,13 @@ fn wait_front(wid: u32, timeout: f64) -> Option<u32> {
 /// Q (a scratch Finder window), then P and W (two scratch documents of one app, TextEdit), all on
 /// the primary display; W goes full screen. Returns (Q, P, W, W's AX element, W is full screen and
 /// in front).
-fn setup_a(cx: &Ctx, dir_q: &str, doc_p: &str, doc: &str, out: &mut Out) -> Result<(u32, u32, u32, CFRetained<AXUIElement>, bool), String> {
+fn setup_a(
+    cx: &Ctx,
+    dir_q: &str,
+    doc_p: &str,
+    doc: &str,
+    out: &mut Out,
+) -> Result<(u32, u32, u32, CFRetained<AXUIElement>, bool), String> {
     let q = open_finder(dir_q, &[]).ok_or("scratch Finder window Q did not appear")?;
     if let Some(el) = &q.ax {
         ax_set_pos(el, cx.primary.0 + 120.0, cx.primary.1 + 100.0);
@@ -386,7 +391,13 @@ fn setup_a(cx: &Ctx, dir_q: &str, doc_p: &str, doc: &str, out: &mut Out) -> Resu
     let e = ax_set_bool(&el, "AXFullScreen", true);
     let fs = wait_for(6.0, || (ax_bool(&el, "AXFullScreen") == Some(true) && front_wid() == Some(w.wid)).then_some(()));
     pump(1.5);
-    out.note(format!("(a) Q={} P={} W={} AXFullScreen set -> {e:?}, full screen + front: {}", q.wid, p.wid, w.wid, fs.is_some()));
+    out.note(format!(
+        "(a) Q={} P={} W={} AXFullScreen set -> {e:?}, full screen + front: {}",
+        q.wid,
+        p.wid,
+        w.wid,
+        fs.is_some()
+    ));
     Ok((q.wid, p.wid, w.wid, el, fs.is_some()))
 }
 
@@ -418,7 +429,11 @@ fn suite_a(cx: &Ctx, out: &mut Out) {
         Err(e) => out.check("a/setup", false, e),
         Ok((q, p, w, el, fs)) => {
             w_el = Some(el.clone());
-            out.check("a/full screen", fs, format!("W={w} AXFullScreen={:?} front={:?}", ax_bool(&el, "AXFullScreen"), front_wid()));
+            out.check(
+                "a/full screen",
+                fs,
+                format!("W={w} AXFullScreen={:?} front={:?}", ax_bool(&el, "AXFullScreen"), front_wid()),
+            );
 
             // 1. Quick ⌥Tab from full-screen W: the app's next window, P on the desktop Space
             // (its most recent other window: the same app's windows come before other apps').
@@ -528,7 +543,12 @@ fn suite_b(cx: &Ctx, out: &mut Out) {
             }
             let min = wait_for(4.0, || w2.ax.as_ref().and_then(|el| ax_bool(el, "AXMinimized")).filter(|m| *m));
             pump(1.5);
-            out.note(format!("(b) TextEdit pid={pid} normal={} minimized={} (min ok={})", w1.wid, w2.wid, min.is_some()));
+            out.note(format!(
+                "(b) TextEdit pid={pid} normal={} minimized={} (min ok={})",
+                w1.wid,
+                w2.wid,
+                min.is_some()
+            ));
             let t_stop = now_secs();
             let r = unsafe { libc::kill(pid, libc::SIGSTOP) };
             let guard = ContGuard(pid);
@@ -559,7 +579,9 @@ fn suite_b(cx: &Ctx, out: &mut Out) {
             });
             let stalls: Vec<String> = log_since(t_stop)
                 .into_iter()
-                .filter(|(ts, m)| *ts <= t_cont + 0.5 && (m.contains("main thread stall") || m.contains("main thread still blocked")))
+                .filter(|(ts, m)| {
+                    *ts <= t_cont + 0.5 && (m.contains("main thread stall") || m.contains("main thread still blocked"))
+                })
                 .map(|(ts, m)| format!("[{ts:.3}] {m}"))
                 .collect();
             let cancelled = log_since(t_key).iter().any(|(_, m)| m == "cancel");
@@ -692,7 +714,8 @@ fn suite_f(cx: &Ctx, out: &mut Out) {
             let commits = commits_since(t1);
             let ms_of = |what: &str| b_steps.iter().find(|(w, _)| w.starts_with(what)).map(|(_, ms)| *ms);
             let (fronted, raised) = (ms_of("fronted ok=true"), ms_of("raised"));
-            let focus_log: Vec<(f64, String)> = log_since(t1).into_iter().filter(|(_, m)| m.starts_with("focus: ")).collect();
+            let focus_log: Vec<(f64, String)> =
+                log_since(t1).into_iter().filter(|(_, m)| m.starts_with("focus: ")).collect();
             for (ts, m) in &focus_log {
                 out.note(format!("(f) [{ts:.3}] {m}"));
             }
@@ -782,7 +805,10 @@ fn suite_c(cx: &Ctx, out: &mut Out) {
                     && order_head == Some(vec![a1.wid, a2.wid])
                     && c1 == vec![a2.wid]
                     && f1 == Some(a2.wid),
-                format!("re-fronted A1={} mru head={mru_head:?} order head={order_head:?} commits={c1:?} front={f1:?}", front == Some(a1.wid)),
+                format!(
+                    "re-fronted A1={} mru head={mru_head:?} order head={order_head:?} commits={c1:?} front={f1:?}",
+                    front == Some(a1.wid)
+                ),
             );
 
             // 2. Again: back to A1 (repeated quick taps toggle between the app's two windows).
@@ -791,7 +817,11 @@ fn suite_c(cx: &Ctx, out: &mut Out) {
             let f2 = wait_front(a1.wid, 4.0);
             pump(0.6);
             let c2 = commits_since(t2);
-            out.check("c/a second quick tap returns to A1", c2 == vec![a1.wid] && f2 == Some(a1.wid), format!("commits={c2:?} front={f2:?}"));
+            out.check(
+                "c/a second quick tap returns to A1",
+                c2 == vec![a1.wid] && f2 == Some(a1.wid),
+                format!("commits={c2:?} front={f2:?}"),
+            );
 
             // 3. Hold ⌥ and step past every Finder window (the user's own ones included, only
             // selected, never switched to): the next tile is T, the next app's most recent window.
@@ -890,7 +920,11 @@ fn suite_d(cx: &Ctx, out: &mut Out) {
                 ),
             );
         }
-        (fd, o) => out.check("d/minimized thumbnail", false, format!("setup failed: FD={:?} other={:?}", fd.map(|w| w.wid), o.map(|w| w.wid))),
+        (fd, o) => out.check(
+            "d/minimized thumbnail",
+            false,
+            format!("setup failed: FD={:?} other={:?}", fd.map(|w| w.wid), o.map(|w| w.wid)),
+        ),
     }
     close_finder(&dir);
     close_doc(&doc);
@@ -1026,13 +1060,18 @@ fn read_secure_item(pid: i32) -> MenuRead {
 
 fn suite_e(_cx: &Ctx, out: &mut Out) {
     let me = std::process::id() as i32;
-    let listed: Vec<String> = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("dev.ztab.app"))
-        .iter()
-        .map(|a| {
-            let p = a.processIdentifier();
-            format!("{p}{}{}", if p == me { " (this suite)" } else { "" }, if a.isTerminated() || unsafe { libc::kill(p, 0) } != 0 { " (gone)" } else { "" })
-        })
-        .collect();
+    let listed: Vec<String> =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("dev.ztab.app"))
+            .iter()
+            .map(|a| {
+                let p = a.processIdentifier();
+                format!(
+                    "{p}{}{}",
+                    if p == me { " (this suite)" } else { "" },
+                    if a.isTerminated() || unsafe { libc::kill(p, 0) } != 0 { " (gone)" } else { "" }
+                )
+            })
+            .collect();
     out.note(format!("(e) dev.ztab.app processes: {listed:?}; ZTab = {:?}", ztab_pid()));
     let Some(pid) = ztab_pid() else {
         out.check("e/secure input", false, "ZTab is not running".into());
@@ -1089,7 +1128,8 @@ fn suite_e(_cx: &Ctx, out: &mut Out) {
 // ---------------------------------------------------------------------------------------------
 
 fn suite_g(cx: &Ctx, out: &mut Out) {
-    let dirs: Vec<String> = ["ztab-sp-F3", "ztab-sp-F1", "ztab-sp-F2"].iter().map(|n| format!("{}/{n}", cx.scratch)).collect();
+    let dirs: Vec<String> =
+        ["ztab-sp-F3", "ztab-sp-F1", "ztab-sp-F2"].iter().map(|n| format!("{}/{n}", cx.scratch)).collect();
     // F3, F1, F2 (Finder), each activated with `open -a` and kept in front past ZTab's settle time.
     let mut wins = Vec::new();
     for d in &dirs {
@@ -1109,7 +1149,13 @@ fn suite_g(cx: &Ctx, out: &mut Out) {
             let _ = Command::new("open").args(["-a", "Finder", &dirs[1]]).status();
             let front = wait_front(f1.wid, 4.0);
             pump(1.3);
-            out.note(format!("(g) F3={} F1={} F2={} (minimized={}) front={front:?}", f3.wid, f1.wid, f2.wid, min.is_some()));
+            out.note(format!(
+                "(g) F3={} F1={} F2={} (minimized={}) front={front:?}",
+                f3.wid,
+                f1.wid,
+                f2.wid,
+                min.is_some()
+            ));
             let t1 = now_secs();
             quick_tap();
             let f = wait_front(f3.wid, 4.0);
@@ -1164,7 +1210,8 @@ fn main() {
     let only = args.iter().find_map(|a| a.strip_prefix("only=")).unwrap_or("abcdefg").to_string();
     // Keep App Nap from stretching this background process's sleeps (the key timings matter).
     let _activity = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | objc2_foundation::NSActivityOptions::LatencyCritical,
+        objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | objc2_foundation::NSActivityOptions::LatencyCritical,
         &NSString::from_str("ZTab end-to-end timings"),
     );
     let start = now_secs();
@@ -1181,8 +1228,16 @@ fn main() {
         cx.te_was_running,
         cx.primary
     ));
-    let suites: [(char, fn(&Ctx, &mut Out)); 7] =
-        [('a', suite_a), ('b', suite_b), ('c', suite_c), ('d', suite_d), ('e', suite_e), ('f', suite_f), ('g', suite_g)];
+    type Suite = fn(&Ctx, &mut Out);
+    let suites: [(char, Suite); 7] = [
+        ('a', suite_a),
+        ('b', suite_b),
+        ('c', suite_c),
+        ('d', suite_d),
+        ('e', suite_e),
+        ('f', suite_f),
+        ('g', suite_g),
+    ];
     for (c, f) in suites {
         if only.contains(c) {
             let t = now_secs();
@@ -1200,7 +1255,8 @@ fn main() {
     // suite only above MENU_STALL_MAX_MS. Every other stall fails it.
     let spans = MENU_SPANS.lock().map(|v| v.clone()).unwrap_or_default();
     let in_menu = |ts: f64| spans.iter().any(|(a, b)| ts >= *a && ts <= *b + 0.2);
-    let (menu, other): (Vec<(f64, String)>, Vec<(f64, String)>) = log_since(start)
+    type Lines = Vec<(f64, String)>;
+    let (menu, other): (Lines, Lines) = log_since(start)
         .into_iter()
         .filter(|(_, m)| m.contains("main thread stall") || m.contains("main thread still blocked"))
         .partition(|(ts, _)| in_menu(*ts));

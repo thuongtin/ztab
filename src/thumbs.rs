@@ -296,9 +296,7 @@ fn bg_queue(qos: DispatchQoS) -> dispatch2::DispatchRetained<DispatchQueue> {
 
 impl Thumbnailer {
     pub fn new() -> Self {
-        Thumbnailer {
-            shared: Arc::new(Shared::new(false)),
-        }
+        Thumbnailer { shared: Arc::new(Shared::new(false)) }
     }
 
     /// Test/diagnostic constructor: captures only this process's OWN windows, using
@@ -307,9 +305,7 @@ impl Thumbnailer {
     /// path as `new()`. The CGWindowList fallback is disabled in this mode.
     #[doc(hidden)]
     pub fn new_own_process_only() -> Self {
-        Thumbnailer {
-            shared: Arc::new(Shared::new(true)),
-        }
+        Thumbnailer { shared: Arc::new(Shared::new(true)) }
     }
 
     fn allowed(&self) -> bool {
@@ -337,10 +333,7 @@ impl Thumbnailer {
         if wids.is_empty() {
             return;
         }
-        let req = Arc::new(Request {
-            generation,
-            on_image: Arc::new(on_image),
-        });
+        let req = Arc::new(Request { generation, on_image: Arc::new(on_image) });
         let shared = self.shared.clone();
         bg_queue(DispatchQoS::UserInitiated).exec_async(move || {
             if let Ok(mut s) = shared.size.lock() {
@@ -351,14 +344,7 @@ impl Thumbnailer {
             }
             let jobs = wids
                 .into_iter()
-                .map(|wid| Job {
-                    wid,
-                    prio: Prio::Interactive,
-                    max_w,
-                    max_h,
-                    reqs: vec![req.clone()],
-                    notify: false,
-                })
+                .map(|wid| Job { wid, prio: Prio::Interactive, max_w, max_h, reqs: vec![req.clone()], notify: false })
                 .collect();
             enqueue_urgent(&shared, jobs);
             pump(&shared);
@@ -383,10 +369,7 @@ impl Thumbnailer {
         if wids.is_empty() {
             return;
         }
-        let req = Arc::new(Request {
-            generation,
-            on_image: Arc::new(on_image),
-        });
+        let req = Arc::new(Request { generation, on_image: Arc::new(on_image) });
         let shared = self.shared.clone();
         bg_queue(DispatchQoS::UserInitiated).exec_async(move || {
             if let Ok(mut s) = shared.size.lock() {
@@ -412,14 +395,7 @@ impl Thumbnailer {
             trace(|| format!("capture_stale gen={generation} {wanted:?}"));
             let jobs = wanted
                 .into_iter()
-                .map(|wid| Job {
-                    wid,
-                    prio: Prio::Interactive,
-                    max_w,
-                    max_h,
-                    reqs: vec![req.clone()],
-                    notify: false,
-                })
+                .map(|wid| Job { wid, prio: Prio::Interactive, max_w, max_h, reqs: vec![req.clone()], notify: false })
                 .collect();
             enqueue_urgent(&shared, jobs);
             pump(&shared);
@@ -483,14 +459,7 @@ impl Thumbnailer {
                     {
                         continue;
                     }
-                    s.queue.push_back(Job {
-                        wid,
-                        prio: Prio::Background,
-                        max_w,
-                        max_h,
-                        reqs: vec![],
-                        notify: true,
-                    });
+                    s.queue.push_back(Job { wid, prio: Prio::Background, max_w, max_h, reqs: vec![], notify: true });
                     added += 1;
                 }
                 (added, reclaimed)
@@ -513,17 +482,7 @@ impl Thumbnailer {
                 return;
             }
             let (max_w, max_h) = shared.size.lock().map(|s| *s).unwrap_or((DEFAULT_MAX_W, DEFAULT_MAX_H));
-            enqueue_urgent(
-                &shared,
-                vec![Job {
-                    wid,
-                    prio: Prio::Focus,
-                    max_w,
-                    max_h,
-                    reqs: vec![],
-                    notify: true,
-                }],
-            );
+            enqueue_urgent(&shared, vec![Job { wid, prio: Prio::Focus, max_w, max_h, reqs: vec![], notify: true }]);
             pump(&shared);
         });
     }
@@ -559,12 +518,8 @@ impl Thumbnailer {
     #[doc(hidden)]
     pub fn stats(&self) -> CaptureStats {
         let c = &self.shared.counters;
-        let (in_flight, queued) = self
-            .shared
-            .sched
-            .lock()
-            .map(|s| (s.in_flight.len(), s.queue.len()))
-            .unwrap_or_default();
+        let (in_flight, queued) =
+            self.shared.sched.lock().map(|s| (s.in_flight.len(), s.queue.len())).unwrap_or_default();
         CaptureStats {
             started: c.started.load(Ordering::Relaxed),
             ok: c.ok.load(Ordering::Relaxed),
@@ -601,12 +556,7 @@ impl Thumbnailer {
     }
 
     /// Like `capture_sync` but also reports which backend produced the image. Blocking.
-    pub fn capture_sync_with_backend(
-        &self,
-        wid: u32,
-        max_w: f64,
-        max_h: f64,
-    ) -> Option<(Retained<NSImage>, Backend)> {
+    pub fn capture_sync_with_backend(&self, wid: u32, max_w: f64, max_h: f64) -> Option<(Retained<NSImage>, Backend)> {
         let (thumb, b) = self.capture_sync_thumb(wid, max_w, max_h)?;
         Some((thumb_to_nsimage(&thumb), b))
     }
@@ -826,15 +776,7 @@ fn pump(shared: &Arc<Shared>) {
             let Some(job) = s.queue.pop_front() else { return };
             s.next_token += 1;
             let token = s.next_token;
-            s.in_flight.insert(
-                job.wid,
-                Flight {
-                    token,
-                    started: Instant::now(),
-                    reqs: job.reqs,
-                    notify: job.notify,
-                },
-            );
+            s.in_flight.insert(job.wid, Flight { token, started: Instant::now(), reqs: job.reqs, notify: job.notify });
             shared.counters.peak_in_flight.fetch_max(s.in_flight.len(), Ordering::Relaxed);
             (job.wid, token, job.max_w, job.max_h, job.prio)
         };
@@ -870,20 +812,13 @@ fn pump(shared: &Arc<Shared>) {
 }
 
 fn still_in_flight(shared: &Shared, wid: u32, token: u64) -> bool {
-    shared
-        .sched
-        .lock()
-        .is_ok_and(|s| s.in_flight.get(&wid).is_some_and(|f| f.token == token))
+    shared.sched.lock().is_ok_and(|s| s.in_flight.get(&wid).is_some_and(|f| f.token == token))
 }
 
 /// Free slots whose completion never arrived (counted as failures). Returns how many.
 fn reclaim_stuck(shared: &Shared, s: &mut Sched) -> usize {
-    let stuck: Vec<u32> = s
-        .in_flight
-        .iter()
-        .filter(|(_, f)| f.started.elapsed() > SLOT_TIMEOUT)
-        .map(|(w, _)| *w)
-        .collect();
+    let stuck: Vec<u32> =
+        s.in_flight.iter().filter(|(_, f)| f.started.elapsed() > SLOT_TIMEOUT).map(|(w, _)| *w).collect();
     for &wid in &stuck {
         s.in_flight.remove(&wid);
         record_failure(s, wid);
@@ -894,10 +829,7 @@ fn reclaim_stuck(shared: &Shared, s: &mut Sched) -> usize {
 }
 
 fn record_failure(s: &mut Sched, wid: u32) {
-    let f = s.failures.entry(wid).or_insert(Failure {
-        at: Instant::now(),
-        count: 0,
-    });
+    let f = s.failures.entry(wid).or_insert(Failure { at: Instant::now(), count: 0 });
     f.at = Instant::now();
     f.count = f.count.saturating_add(1);
 }
@@ -910,7 +842,8 @@ fn finish(shared: &Arc<Shared>, wid: u32, token: u64, thumb: Option<Thumb>) {
     // `drawRect:` made the main thread read the surface back (measured 50-120 ms of main-thread
     // time for the first panel draw after captures). Copy it into a plain bitmap here, off the
     // main thread, once per capture.
-    let thumb = thumb.map(|t| Thumb { image: plain_copy(&t.image).unwrap_or(t.image), w_pt: t.w_pt, h_pt: t.h_pt, at: t.at });
+    let thumb =
+        thumb.map(|t| Thumb { image: plain_copy(&t.image).unwrap_or(t.image), w_pt: t.w_pt, h_pt: t.h_pt, at: t.at });
     // A fully transparent image (e.g. a window with no backing store) must not replace a
     // real thumbnail.
     let thumb = thumb.filter(|t| !is_blank(&t.image));
@@ -949,11 +882,7 @@ fn finish(shared: &Arc<Shared>, wid: u32, token: u64, thumb: Option<Thumb>) {
             }
         }
         if let Some(f) = flight {
-            let on_update = if f.notify {
-                shared.on_update.lock().ok().and_then(|u| u.clone())
-            } else {
-                None
-            };
+            let on_update = if f.notify { shared.on_update.lock().ok().and_then(|u| u.clone()) } else { None };
             if !f.reqs.is_empty() || on_update.is_some() {
                 DispatchQueue::main().exec_async(move || {
                     if !f.reqs.is_empty() {
@@ -981,15 +910,10 @@ fn is_blank(img: &CGImage) -> bool {
         return false;
     };
     let info = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
-    let Some(ctx) = (unsafe { CGBitmapContextCreate(buf.as_mut_ptr().cast(), N, N, 8, N * 4, Some(&cs), info) })
-    else {
+    let Some(ctx) = (unsafe { CGBitmapContextCreate(buf.as_mut_ptr().cast(), N, N, 8, N * 4, Some(&cs), info) }) else {
         return false;
     };
-    CGContext::draw_image(
-        Some(&ctx),
-        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(N as f64, N as f64)),
-        Some(img),
-    );
+    CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(N as f64, N as f64)), Some(img));
     drop(ctx);
     // BGRA little-endian, premultiplied-first: alpha is the 4th byte.
     buf.chunks(4).all(|p| p[3] == 0)
@@ -1182,11 +1106,7 @@ fn sck_capture_raw(win: &SCWindow, max_w: f64, max_h: f64, done: Box<dyn FnOnce(
             done(thumb);
         });
         trace(|| format!("submit {pw}x{ph}"));
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-            &filter,
-            &config,
-            Some(&block),
-        );
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&block));
     }
 }
 
@@ -1218,14 +1138,8 @@ type CGWindowListCreateImageFn =
 
 fn cg_create_image_fn() -> Option<CGWindowListCreateImageFn> {
     static F: OnceLock<usize> = OnceLock::new();
-    let p = *F.get_or_init(|| unsafe {
-        libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) as usize
-    });
-    if p == 0 {
-        None
-    } else {
-        Some(unsafe { std::mem::transmute::<usize, CGWindowListCreateImageFn>(p) })
-    }
+    let p = *F.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) as usize });
+    if p == 0 { None } else { Some(unsafe { std::mem::transmute::<usize, CGWindowListCreateImageFn>(p) }) }
 }
 
 /// True if the `CGWindowListCreateImage` symbol resolves in this process.
@@ -1258,17 +1172,8 @@ fn cg_capture(wid: u32, max_w: f64, max_h: f64) -> Option<Thumb> {
     let (w_pt, h_pt) = fit_points(iw as f64 / PIXEL_SCALE, ih as f64 / PIXEL_SCALE, max_w, max_h);
     let pw = (w_pt * PIXEL_SCALE).round().max(1.0) as usize;
     let ph = (h_pt * PIXEL_SCALE).round().max(1.0) as usize;
-    let image = if pw >= iw && ph >= ih {
-        full
-    } else {
-        downscale(&full, pw, ph)?
-    };
-    Some(Thumb {
-        image,
-        w_pt,
-        h_pt,
-        at: Instant::now(),
-    })
+    let image = if pw >= iw && ph >= ih { full } else { downscale(&full, pw, ph)? };
+    Some(Thumb { image, w_pt, h_pt, at: Instant::now() })
 }
 
 /// A plain gray bitmap image of `w` x `h` points, built exactly like a cached thumbnail (same
@@ -1278,7 +1183,8 @@ pub fn placeholder_image(w: f64, h: f64) -> Option<Retained<NSImage>> {
     let cs = srgb()?;
     let info = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
     // SAFETY: null data lets CG allocate; sizes are positive.
-    let ctx: CFRetained<CGContext> = unsafe { CGBitmapContextCreate(std::ptr::null_mut::<c_void>(), pw, ph, 8, 0, Some(&cs), info)? };
+    let ctx: CFRetained<CGContext> =
+        unsafe { CGBitmapContextCreate(std::ptr::null_mut::<c_void>(), pw, ph, 8, 0, Some(&cs), info)? };
     CGContext::set_rgb_fill_color(Some(&ctx), 0.5, 0.5, 0.5, 1.0);
     CGContext::fill_rect(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(pw as f64, ph as f64)));
     let image = CGBitmapContextCreateImage(Some(&ctx))?;
@@ -1322,12 +1228,7 @@ fn downscale(src: &CGImage, pw: usize, ph: usize) -> Option<CFRetained<CGImage>>
 fn trace(msg: impl FnOnce() -> String) {
     static ON: OnceLock<Option<Instant>> = OnceLock::new();
     if let Some(t0) = ON.get_or_init(|| std::env::var_os("ZTAB_THUMBS_TRACE").map(|_| Instant::now())) {
-        eprintln!(
-            "[thumbs +{:.1}ms {:?}] {}",
-            t0.elapsed().as_secs_f64() * 1e3,
-            std::thread::current().id(),
-            msg()
-        );
+        eprintln!("[thumbs +{:.1}ms {:?}] {}", t0.elapsed().as_secs_f64() * 1e3, std::thread::current().id(), msg());
     }
 }
 
@@ -1337,10 +1238,7 @@ mod tests {
 
     #[test]
     fn backoff_grows_and_caps() {
-        let f = |count, ago: u64| Failure {
-            at: Instant::now() - Duration::from_secs(ago),
-            count,
-        };
+        let f = |count, ago: u64| Failure { at: Instant::now() - Duration::from_secs(ago), count };
         assert!(f(1, 4).backing_off());
         assert!(!f(1, 6).backing_off());
         assert!(f(2, 9).backing_off());
@@ -1372,29 +1270,18 @@ mod tests {
     #[test]
     fn urgent_jobs_go_first_and_dedupe() {
         let shared = Arc::new(Shared::new(true));
-        let job = |wid, prio| Job {
-            wid,
-            prio,
-            max_w: 1.0,
-            max_h: 1.0,
-            reqs: vec![],
-            notify: prio != Prio::Interactive,
-        };
+        let job =
+            |wid, prio| Job { wid, prio, max_w: 1.0, max_h: 1.0, reqs: vec![], notify: prio != Prio::Interactive };
         {
             let mut s = shared.sched.lock().unwrap();
             s.queue.push_back(job(10, Prio::Background));
             s.queue.push_back(job(11, Prio::Background));
-            s.in_flight.insert(
-                12,
-                Flight {
-                    token: 1,
-                    started: Instant::now(),
-                    reqs: vec![],
-                    notify: false,
-                },
-            );
+            s.in_flight.insert(12, Flight { token: 1, started: Instant::now(), reqs: vec![], notify: false });
         }
-        enqueue_urgent(&shared, vec![job(11, Prio::Interactive), job(12, Prio::Interactive), job(13, Prio::Interactive)]);
+        enqueue_urgent(
+            &shared,
+            vec![job(11, Prio::Interactive), job(12, Prio::Interactive), job(13, Prio::Interactive)],
+        );
         enqueue_urgent(&shared, vec![job(14, Prio::Focus)]);
         let s = shared.sched.lock().unwrap();
         let order: Vec<(u32, Prio)> = s.queue.iter().map(|j| (j.wid, j.prio)).collect();

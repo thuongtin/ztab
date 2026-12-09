@@ -39,9 +39,12 @@ use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize, kCFRunLoopDefaultMode};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize, kCFRunLoopDefaultMode,
+};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton, CGWindowListOption,
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton, CGWindowListOption,
 };
 use objc2_foundation::NSString;
 
@@ -339,12 +342,18 @@ impl Ui {
         let open = wait_for(2.0, || menu_window_open(pid).then_some(())).is_some();
         let item = if open { find_by(&bar, "AXTitle", MENU_ITEM, 4) } else { None };
         // The permission status lines above it.
-        if let Some(menu) = item.as_ref().and_then(|i| attr(i, "AXParent")).and_then(|v| v.downcast::<AXUIElement>().ok()) {
-            let titles: Vec<String> = children(&menu).iter().filter_map(|c| str_attr(c, "AXTitle")).filter(|t| !t.is_empty()).collect();
+        if let Some(menu) =
+            item.as_ref().and_then(|i| attr(i, "AXParent")).and_then(|v| v.downcast::<AXUIElement>().ok())
+        {
+            let titles: Vec<String> =
+                children(&menu).iter().filter_map(|c| str_attr(c, "AXTitle")).filter(|t| !t.is_empty()).collect();
             out.note(format!("status menu items: {titles:?}"));
         }
         let at = item.as_deref().and_then(center);
-        out.note(format!("status icon at ({:.0}, {:.0}); menu open={open}; {MENU_ITEM} item at {at:?}", icon.x, icon.y));
+        out.note(format!(
+            "status icon at ({:.0}, {:.0}); menu open={open}; {MENU_ITEM} item at {at:?}",
+            icon.x, icon.y
+        ));
         match at {
             Some(p) => {
                 click(p);
@@ -422,7 +431,8 @@ fn main() {
     };
     out.note(format!("ZTab ({}) pid {pid}: {}", o.bundle_id, command_of(pid)));
     let settings_file = o.settings_dir.as_ref().map(|d| format!("{d}/settings.conf"));
-    let settings_before = settings_file.as_ref().map(|f| std::fs::read_to_string(f).unwrap_or_else(|_| "<missing>".into()));
+    let settings_before =
+        settings_file.as_ref().map(|f| std::fs::read_to_string(f).unwrap_or_else(|_| "<missing>".into()));
     let original_mouse = mouse_location();
     let dir_a = format!("{}/setup-A", o.scratch);
     let mut used_finder = false;
@@ -435,7 +445,9 @@ fn main() {
         let ui = Ui::new(p);
         if ui.window().is_some() {
             out.note("cleanup: closing the Set up window".into());
-            if let Some(close) = ui.window().and_then(|w| attr(&w, "AXCloseButton")).and_then(|v| v.downcast::<AXUIElement>().ok()) {
+            if let Some(close) =
+                ui.window().and_then(|w| attr(&w, "AXCloseButton")).and_then(|v| v.downcast::<AXUIElement>().ok())
+            {
                 press(&close);
             }
         }
@@ -449,7 +461,11 @@ fn main() {
     if let (Some(f), Some(before)) = (&settings_file, &settings_before) {
         let after = std::fs::read_to_string(f).unwrap_or_else(|_| "<missing>".into());
         if o.expect_screen {
-            out.check("D/the settings file is unchanged (Done remembers nothing)", after == *before, format!("{after:?}"));
+            out.check(
+                "D/the settings file is unchanged (Done remembers nothing)",
+                after == *before,
+                format!("{after:?}"),
+            );
         }
     }
     let stalls: Vec<String> = log_since(start)
@@ -457,8 +473,14 @@ fn main() {
         .filter(|(_, m)| m.contains("main thread stall") || m.contains("still blocked"))
         .map(|(t, m)| format!("[{t:.3}] {m}"))
         .collect();
-    out.note(format!("main-thread stalls during the suite (opening the status menu costs 50-80 ms in AppKit): {stalls:?}"));
-    out.check("no main thread blocked for a second", !stalls.iter().any(|s| s.contains("still blocked")), format!("{} stall lines", stalls.len()));
+    out.note(format!(
+        "main-thread stalls during the suite (opening the status menu costs 50-80 ms in AppKit): {stalls:?}"
+    ));
+    out.check(
+        "no main thread blocked for a second",
+        !stalls.iter().any(|s| s.contains("still blocked")),
+        format!("{} stall lines", stalls.len()),
+    );
     let _ = writeln!(out.f, "RESULT {}", if out.pass { "PASS" } else { "FAIL" });
 }
 
@@ -471,12 +493,16 @@ fn run(out: &mut Out, pid: i32, o: &Opts, dir_a: &str, used_finder: &mut bool) {
             .filter_map(|l| l.split(' ').next()?.parse().ok())
             .collect();
         let me = std::process::id() as i32;
-        let new: Vec<_> = screen_windows().into_iter().filter(|(w, p, _, _)| !before.contains(w) && *p != pid && *p != me).collect();
+        let new: Vec<_> =
+            screen_windows().into_iter().filter(|(w, p, _, _)| !before.contains(w) && *p != pid && *p != me).collect();
         let raised: Vec<_> = new.iter().filter(|(_, _, layer, _)| *layer != 0).collect();
         out.note(format!("windows of other processes that appeared since the snapshot: {new:?}"));
         out.check(
             "E/no dialog window of another process appeared since ZTab started",
-            raised.is_empty() && !new.iter().any(|(_, _, _, n)| n.contains("UserNotificationCenter") || n.contains("universalAccess") || n == "tccd"),
+            raised.is_empty()
+                && !new.iter().any(|(_, _, _, n)| {
+                    n.contains("UserNotificationCenter") || n.contains("universalAccess") || n == "tccd"
+                }),
             format!("raised-level windows {raised:?}"),
         );
     }
@@ -494,12 +520,19 @@ fn run(out: &mut Out, pid: i32, o: &Opts, dir_a: &str, used_finder: &mut bool) {
         out.check("A/opens from the status menu", open && clicked, format!("menu open={open} item clicked={clicked}"));
     }
     let wid = wait_for(3.0, || setup_wid(pid));
-    let front = wait_for(3.0, || (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == wid && wid.is_some()).then_some(()));
+    let front = wait_for(3.0, || {
+        (frontmost_pid() == Some(pid) && top_any().map(|x| x.0) == wid && wid.is_some()).then_some(())
+    });
     let shown = lines_with(if already { t - 600.0 } else { t }, "setup window shown");
     out.check(
         "A/the window is open, in front, ZTab active",
         wid.is_some() && front.is_some(),
-        format!("already open={already} wid={wid:?} top={:?} frontmost={:?} log={:?}", top_any(), frontmost_pid(), shown.last()),
+        format!(
+            "already open={already} wid={wid:?} top={:?} frontmost={:?} log={:?}",
+            top_any(),
+            frontmost_pid(),
+            shown.last()
+        ),
     );
     if wid.is_none() {
         return;
@@ -522,16 +555,22 @@ fn run(out: &mut Out, pid: i32, o: &Opts, dir_a: &str, used_finder: &mut bool) {
         let old_cmd = command_of(pid);
         let t = now();
         let pressed = ui.press("ztab.setup.restart");
-        let new_pid = wait_for(20.0, || app_pid(&o.bundle_id).filter(|p| *p != pid && unsafe { libc::kill(pid, 0) } != 0));
+        let new_pid =
+            wait_for(20.0, || app_pid(&o.bundle_id).filter(|p| *p != pid && unsafe { libc::kill(pid, 0) } != 0));
         let plan = lines_with(t, "setup: restart plan").into_iter().next();
         out.note(format!("pressed={pressed:?} new pid {new_pid:?}; {plan:?}"));
         let Some(np) = new_pid else {
-            out.check("C/Restart ZTab starts a new ZTab", false, format!("old pid {pid} alive={}", unsafe { libc::kill(pid, 0) } == 0));
+            out.check(
+                "C/Restart ZTab starts a new ZTab",
+                false,
+                format!("old pid {pid} alive={}", unsafe { libc::kill(pid, 0) } == 0),
+            );
             return;
         };
         let new_cmd = command_of(np);
         let reopened = wait_for(10.0, || setup_wid(np));
-        let reopen_line = wait_for(3.0, || lines_with(t, "setup window shown (reopened after a setup restart)").into_iter().next());
+        let reopen_line =
+            wait_for(3.0, || lines_with(t, "setup window shown (reopened after a setup restart)").into_iter().next());
         out.check(
             "C/Restart ZTab: a new ZTab with the same arguments, which opens the window again",
             new_cmd == old_cmd && reopened.is_some() && reopen_line.is_some(),
@@ -571,7 +610,11 @@ fn run(out: &mut Out, pid: i32, o: &Opts, dir_a: &str, used_finder: &mut bool) {
     );
     if let Some(a) = a {
         let back = wait_for(3.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
-        out.check("D/the scratch window is in front again", back.is_some(), format!("top={:?} frontmost={:?}", top_any(), frontmost_pid()));
+        out.check(
+            "D/the scratch window is in front again",
+            back.is_some(),
+            format!("top={:?} frontmost={:?}", top_any(), frontmost_pid()),
+        );
         // The closed window left the switcher (keys only with the scratch window in front).
         if o.expect_ax && back.is_some() && top_any().map(|x| x.0) == Some(a) {
             let (open, commits) = hold_and_cancel();
@@ -611,7 +654,8 @@ fn check_switcher(out: &mut Out, pid: i32, o: &Opts, part: &str, strict_current:
     }
     let (open, commits) = hold_and_cancel();
     let order = open.as_deref().map(open_order).unwrap_or_default();
-    let cur_idx: Option<usize> = open.as_deref().and_then(|l| l.split("current=Some(").nth(1)?.split(')').next()?.parse().ok());
+    let cur_idx: Option<usize> =
+        open.as_deref().and_then(|l| l.split("current=Some(").nth(1)?.split(')').next()?.parse().ok());
     let current = cur_idx.and_then(|i| order.get(i)) == Some(&wid);
     let what = if strict_current { "lists it as the current window" } else { "lists it" };
     out.check(
@@ -638,10 +682,18 @@ fn check_rows(out: &mut Out, ui: &Ui, o: &Opts, part: &str) {
     let grant_ax = ui.el("ztab.setup.ax.grant").map(|e| (str_attr(&e, "AXTitle"), bool_attr(&e, "AXEnabled")));
     let grant_sc = ui.el("ztab.setup.screen.grant").map(|e| (str_attr(&e, "AXTitle"), bool_attr(&e, "AXEnabled")));
     let grant_ok = |g: &Option<(Option<String>, Option<bool>)>, granted: bool| {
-        if granted { g.is_none() } else { g.as_ref().is_some_and(|(t, e)| t.as_deref() == Some("Grant…") && *e == Some(true)) }
+        if granted {
+            g.is_none()
+        } else {
+            g.as_ref().is_some_and(|(t, e)| t.as_deref() == Some("Grant…") && *e == Some(true))
+        }
     };
     out.check(
-        &format!("{part}/rows: Accessibility {:?}, Screen Recording {:?}; Grant… only where missing", want(o.expect_ax), want(o.expect_screen)),
+        &format!(
+            "{part}/rows: Accessibility {:?}, Screen Recording {:?}; Grant… only where missing",
+            want(o.expect_ax),
+            want(o.expect_screen)
+        ),
         ok.is_some() && grant_ok(&grant_ax, o.expect_ax) && grant_ok(&grant_sc, o.expect_screen),
         format!("ax {ax_s:?} grant {grant_ax:?}; screen {sc_s:?} grant {grant_sc:?}"),
     );
@@ -668,7 +720,11 @@ fn check_rows(out: &mut Out, ui: &Ui, o: &Opts, part: &str) {
             && l.contains(&format!("helper process {}", o.expect_screen))
             && l.contains("off the main thread")
     });
-    out.check(&format!("{part}/the status checks (this process and the helper process) ran off the main thread and agree"), agrees, format!("{poll:?}"));
+    out.check(
+        &format!("{part}/the status checks (this process and the helper process) ran off the main thread and agree"),
+        agrees,
+        format!("{poll:?}"),
+    );
     // Layout: each row's status text ends left of its button (the buttons show where not granted).
     let overlap = |status: &str, grant: &str| -> Option<String> {
         let s = frame(&*ui.el(status)?)?;

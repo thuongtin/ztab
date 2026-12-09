@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSImage,
-};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_core_foundation::{CFArray, CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
@@ -94,13 +92,7 @@ fn list_windows(offscreen_only: bool) -> Vec<WinInfo> {
         if offscreen_only && (onscreen || st(&d, "kCGWindowName").is_empty()) {
             continue;
         }
-        out.push(WinInfo {
-            wid: wid as u32,
-            owner: st(&d, "kCGWindowOwnerName"),
-            name: st(&d, "kCGWindowName"),
-            w,
-            h,
-        });
+        out.push(WinInfo { wid: wid as u32, owner: st(&d, "kCGWindowOwnerName"), name: st(&d, "kCGWindowName"), w, h });
     }
     out
 }
@@ -112,9 +104,8 @@ fn ns_to_cg(img: &NSImage) -> Option<Retained<CGImage>> {
 fn write_png(img: &NSImage, path: &str) -> Result<(usize, usize), String> {
     let cg = ns_to_cg(img).ok_or("no CGImage")?;
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
-    let data =
-        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
-            .ok_or("png encode failed")?;
+    let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
+        .ok_or("png encode failed")?;
     std::fs::write(path, data.to_vec()).map_err(|e| e.to_string())?;
     Ok((CGImage::width(Some(&cg)), CGImage::height(Some(&cg))))
 }
@@ -130,16 +121,10 @@ fn stats(img: &NSImage) -> String {
         return "no-cs".into();
     };
     let info = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
-    let Some(ctx) =
-        (unsafe { CGBitmapContextCreate(buf.as_mut_ptr().cast(), n, n, 8, n * 4, Some(&cs), info) })
-    else {
+    let Some(ctx) = (unsafe { CGBitmapContextCreate(buf.as_mut_ptr().cast(), n, n, 8, n * 4, Some(&cs), info) }) else {
         return "no-ctx".into();
     };
-    CGContext::draw_image(
-        Some(&ctx),
-        CGRect::new(CGPoint::new(0., 0.), CGSize::new(n as f64, n as f64)),
-        Some(&cg),
-    );
+    CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0., 0.), CGSize::new(n as f64, n as f64)), Some(&cg));
     drop(ctx);
     let mut lum = vec![];
     let mut alpha = 0.0;
@@ -152,10 +137,7 @@ fn stats(img: &NSImage) -> String {
     let mean = lum.iter().sum::<f64>() / lum.len() as f64;
     let sd = (lum.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / lum.len() as f64).sqrt();
     let verdict = if sd < 2.0 { "BLANK?" } else { "content" };
-    format!(
-        "luma_mean={mean:.0} luma_sd={sd:.1} alpha_mean={:.0} {verdict}",
-        alpha / (n * n) as f64
-    )
+    format!("luma_mean={mean:.0} luma_sd={sd:.1} alpha_mean={:.0} {verdict}", alpha / (n * n) as f64)
 }
 
 fn ms(d: Duration) -> String {
@@ -169,9 +151,7 @@ fn main() {
     let max_w: f64 = nums.first().copied().unwrap_or(320.0);
     let max_h: f64 = nums.get(1).copied().unwrap_or(200.0);
     std::fs::create_dir_all(&outdir).expect("outdir");
-    let mut out = Out {
-        file: std::fs::File::create(format!("{outdir}/out.txt")).expect("out.txt"),
-    };
+    let mut out = Out { file: std::fs::File::create(format!("{outdir}/out.txt")).expect("out.txt") };
 
     let refresh = args.iter().any(|a| a == "--refresh");
     // Hard watchdog: `open -W` must never hang.
@@ -196,14 +176,8 @@ fn main() {
 
     let ax = unsafe { objc2_application_services::AXIsProcessTrusted() };
     let sc = thumbs::screen_capture_allowed();
-    out.line(&format!(
-        "AXIsProcessTrusted={ax} CGPreflightScreenCaptureAccess={sc} pid={}",
-        std::process::id()
-    ));
-    out.line(&format!(
-        "CGWindowListCreateImage symbol available: {}",
-        thumbs::cg_window_image_available()
-    ));
+    out.line(&format!("AXIsProcessTrusted={ax} CGPreflightScreenCaptureAccess={sc} pid={}", std::process::id()));
+    out.line(&format!("CGWindowListCreateImage symbol available: {}", thumbs::cg_window_image_available()));
     out.line(&format!(
         "max {max_w}x{max_h} pt; fit_points(1600,1000)={:?} fit_points(100,50)={:?}",
         thumbs::fit_points(1600., 1000., max_w, max_h),
@@ -256,10 +230,7 @@ fn main() {
     let wins = list_windows(false);
     out.line(&format!("on-screen layer-0 windows: {}", wins.len()));
     for w in &wins {
-        out.line(&format!(
-            "  wid={} {}x{} owner={:?} name={:?}",
-            w.wid, w.w, w.h, w.owner, w.name
-        ));
+        out.line(&format!("  wid={} {}x{} owner={:?} name={:?}", w.wid, w.w, w.h, w.owner, w.name));
     }
     let wids: Vec<u32> = wins.iter().map(|w| w.wid).collect();
 
@@ -267,7 +238,8 @@ fn main() {
 
     // ---- async capture (cold content cache) ----
     let results: Arc<Mutex<Vec<(u64, u32, Duration)>>> = Arc::new(Mutex::new(vec![]));
-    let images: Rc<RefCell<Vec<(u32, Retained<NSImage>)>>> = Rc::new(RefCell::new(vec![]));
+    type Images = Rc<RefCell<Vec<(u32, Retained<NSImage>)>>>;
+    let images: Images = Rc::new(RefCell::new(vec![]));
     // NSImage isn't Send; collect on main via a main-thread-only static.
     thread_local! { static IMGS: RefCell<Vec<(u32, Retained<NSImage>)>> = const { RefCell::new(Vec::new()) }; }
     let started = Instant::now();
@@ -278,10 +250,7 @@ fn main() {
         IMGS.with(|v| v.borrow_mut().push((wid, img)));
     });
     let returned_after = started.elapsed();
-    out.line(&format!(
-        "capture() returned after {} (must be ~0)",
-        ms(returned_after)
-    ));
+    out.line(&format!("capture() returned after {} (must be ~0)", ms(returned_after)));
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && results.lock().unwrap().len() < wids.len() {
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.02, true);
@@ -290,12 +259,7 @@ fn main() {
     IMGS.with(|v| images.borrow_mut().extend(v.borrow_mut().drain(..)));
     {
         let res = results.lock().unwrap();
-        out.line(&format!(
-            "ASYNC: {} of {} windows delivered; loop ended after {}",
-            res.len(),
-            wids.len(),
-            ms(total)
-        ));
+        out.line(&format!("ASYNC: {} of {} windows delivered; loop ended after {}", res.len(), wids.len(), ms(total)));
         for (g, wid, at) in res.iter() {
             out.line(&format!("  cb gen={g} wid={wid} at +{}", ms(*at)));
         }
@@ -320,9 +284,7 @@ fn main() {
     let results2: Arc<Mutex<Vec<(u32, Duration)>>> = Arc::new(Mutex::new(vec![]));
     let r3 = results2.clone();
     let started2 = Instant::now();
-    t.capture(wids.clone(), max_w, max_h, 8, move |_, wid, _| {
-        r3.lock().unwrap().push((wid, started2.elapsed()))
-    });
+    t.capture(wids.clone(), max_w, max_h, 8, move |_, wid, _| r3.lock().unwrap().push((wid, started2.elapsed())));
     let deadline = Instant::now() + Duration::from_secs(5);
     let expect = results.lock().unwrap().len();
     while Instant::now() < deadline && results2.lock().unwrap().len() < expect {
@@ -331,11 +293,7 @@ fn main() {
     {
         let r = results2.lock().unwrap();
         let last = r.iter().map(|x| x.1).max().unwrap_or_default();
-        out.line(&format!(
-            "ASYNC warm: {} delivered, last at +{}",
-            r.len(),
-            ms(last)
-        ));
+        out.line(&format!("ASYNC warm: {} delivered, last at +{}", r.len(), ms(last)));
     }
 
     // ---- sync paths ----
@@ -347,13 +305,7 @@ fn main() {
             Some((img, b)) => {
                 let path = format!("{outdir}/{}_sync.png", w.wid);
                 let _ = write_png(&img, &path);
-                out.line(&format!(
-                    "SYNC wid={} {:?} in {} {}",
-                    w.wid,
-                    b,
-                    ms(d),
-                    stats(&img)
-                ));
+                out.line(&format!("SYNC wid={} {:?} in {} {}", w.wid, b, ms(d), stats(&img)));
             }
             None => out.line(&format!("SYNC wid={} None in {}", w.wid, ms(d))),
         }
@@ -389,32 +341,19 @@ fn main() {
                 })
             })
             .collect();
-        let ok = handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .filter(|&b| b)
-            .count();
-        out.line(&format!(
-            "CG parallel: {ok}/{} captured, wall {}",
-            wids.len(),
-            ms(t0.elapsed())
-        ));
+        let ok = handles.into_iter().filter_map(|h| h.join().ok()).filter(|&b| b).count();
+        out.line(&format!("CG parallel: {ok}/{} captured, wall {}", wids.len(), ms(t0.elapsed())));
     }
     // A bogus window id must not call back nor crash.
     let bogus = Arc::new(Mutex::new(0));
     let b2 = bogus.clone();
-    t.capture(vec![0xFFFF_FF00], max_w, max_h, 9, move |_, _, _| {
-        *b2.lock().unwrap() += 1
-    });
+    t.capture(vec![0xFFFF_FF00], max_w, max_h, 9, move |_, _, _| *b2.lock().unwrap() += 1);
     let d = Instant::now() + Duration::from_millis(1500);
     while Instant::now() < d {
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.05, false);
     }
     out.line(&format!("bogus wid callbacks: {}", bogus.lock().unwrap()));
-    out.line(&format!(
-        "capture_sync(bogus) is_none: {}",
-        t.capture_sync(0xFFFF_FF00, max_w, max_h).is_none()
-    ));
+    out.line(&format!("capture_sync(bogus) is_none: {}", t.capture_sync(0xFFFF_FF00, max_w, max_h).is_none()));
     out.line("done");
     let _ = String::new().write_str("");
 }
@@ -452,22 +391,17 @@ fn selftest(outdir: &str, out: &mut Out, mtm: MainThreadMarker, max_w: f64, max_
     out.line(&format!("selftest window wid={wid} (800x500 pt content)"));
 
     let t = thumbs::Thumbnailer::new_own_process_only();
-    let got: Arc<Mutex<Vec<(u64, u32, Duration, bool)>>> = Arc::new(Mutex::new(vec![]));
+    type Got = Arc<Mutex<Vec<(u64, u32, Duration, bool)>>>;
+    let got: Got = Arc::new(Mutex::new(vec![]));
     thread_local! { static IMG: RefCell<Option<Retained<NSImage>>> = const { RefCell::new(None) }; }
     for round in 0..3u64 {
         let g2 = got.clone();
         let started = Instant::now();
-        t.capture(
-            vec![wid, 0xFFFF_FF00],
-            max_w,
-            max_h,
-            100 + round,
-            move |g, w, img| {
-                let main = MainThreadMarker::new().is_some();
-                g2.lock().unwrap().push((g, w, started.elapsed(), main));
-                IMG.with(|c| *c.borrow_mut() = Some(img));
-            },
-        );
+        t.capture(vec![wid, 0xFFFF_FF00], max_w, max_h, 100 + round, move |g, w, img| {
+            let main = MainThreadMarker::new().is_some();
+            g2.lock().unwrap().push((g, w, started.elapsed(), main));
+            IMG.with(|c| *c.borrow_mut() = Some(img));
+        });
         let ret = started.elapsed();
         let want = round as usize + 1;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -478,9 +412,7 @@ fn selftest(outdir: &str, out: &mut Out, mtm: MainThreadMarker, max_w: f64, max_
         out.line(&format!(
             "async round {round}: capture() returned in {}; callbacks so far {:?}",
             ms(ret),
-            g.iter()
-                .map(|(g, w, d, m)| format!("gen={g} wid={w} +{} main={m}", ms(*d)))
-                .collect::<Vec<_>>()
+            g.iter().map(|(g, w, d, m)| format!("gen={g} wid={w} +{} main={m}", ms(*d))).collect::<Vec<_>>()
         ));
     }
     // Let any stray callbacks (bogus wid) arrive.
@@ -488,10 +420,7 @@ fn selftest(outdir: &str, out: &mut Out, mtm: MainThreadMarker, max_w: f64, max_
     while Instant::now() < until {
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.05, false);
     }
-    out.line(&format!(
-        "total callbacks after 3 rounds (expect 3, none for bogus wid): {}",
-        got.lock().unwrap().len()
-    ));
+    out.line(&format!("total callbacks after 3 rounds (expect 3, none for bogus wid): {}", got.lock().unwrap().len()));
     if let Some(img) = IMG.with(|c| c.borrow().clone()) {
         let sz = img.size();
         let path = format!("{outdir}/selftest_async.png");
@@ -532,11 +461,7 @@ fn selftest(outdir: &str, out: &mut Out, mtm: MainThreadMarker, max_w: f64, max_
     }
     let t0 = Instant::now();
     let r = t.capture_sync(0xFFFF_FF00, max_w, max_h);
-    out.line(&format!(
-        "capture_sync(bogus) is_none={} in {}",
-        r.is_none(),
-        ms(t0.elapsed())
-    ));
+    out.line(&format!("capture_sync(bogus) is_none={} in {}", r.is_none(), ms(t0.elapsed())));
     // Concurrency: 6 parallel captures of the same window.
     let n = Arc::new(Mutex::new(0usize));
     let n2 = n.clone();
@@ -572,19 +497,13 @@ fn selftest(outdir: &str, out: &mut Out, mtm: MainThreadMarker, max_w: f64, max_
     match t2.capture_sync(wid, max_w, max_h) {
         Some(img) => {
             let _ = write_png(&img, &format!("{outdir}/selftest_minimized.png"));
-            out.line(&format!(
-                "minimized capture_sync: Some in {} {}",
-                ms(t0.elapsed()),
-                stats(&img)
-            ));
+            out.line(&format!("minimized capture_sync: Some in {} {}", ms(t0.elapsed()), stats(&img)));
         }
         None => out.line(&format!("minimized capture_sync: None in {}", ms(t0.elapsed()))),
     }
     let got = Arc::new(Mutex::new(0));
     let g2 = got.clone();
-    t2.capture(vec![wid], max_w, max_h, 300, move |_, _, _| {
-        *g2.lock().unwrap() += 1
-    });
+    t2.capture(vec![wid], max_w, max_h, 300, move |_, _, _| *g2.lock().unwrap() += 1);
     let until = Instant::now() + Duration::from_millis(1500);
     while Instant::now() < until {
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.05, false);
@@ -725,10 +644,7 @@ fn refresh_mode(outdir: &str, out: &mut Out) {
         ));
         if s.in_flight == 0 && s.queued == 0 && warm_after.is_none() {
             // Everything that could be captured has been (failures are backing off).
-            let pending = wids
-                .iter()
-                .filter(|w| !t.has_cached(**w))
-                .count();
+            let pending = wids.iter().filter(|w| !t.has_cached(**w)).count();
             if pending == 0 || s.started >= wids.len() as u64 {
                 warm_after = Some(t_start.elapsed());
                 break;
@@ -862,9 +778,7 @@ fn refresh_mode(outdir: &str, out: &mut Out) {
         let g2 = got.clone();
         let started = Instant::now();
         timed(&mut lat_other, || {
-            t.capture(wids.clone(), 300.0, 190.0, 1, move |_, wid, _| {
-                g2.lock().unwrap().push((wid, started.elapsed()))
-            })
+            t.capture(wids.clone(), 300.0, 190.0, 1, move |_, wid, _| g2.lock().unwrap().push((wid, started.elapsed())))
         });
         hb.beat();
         let until = Instant::now() + Duration::from_secs(5);
@@ -897,9 +811,7 @@ fn refresh_mode(outdir: &str, out: &mut Out) {
         let got = Arc::new(Mutex::new(None));
         let g2 = got.clone();
         let started = Instant::now();
-        t.capture(vec![target], 300.0, 190.0, 2, move |_, _, _| {
-            *g2.lock().unwrap() = Some(started.elapsed())
-        });
+        t.capture(vec![target], 300.0, 190.0, 2, move |_, _, _| *g2.lock().unwrap() = Some(started.elapsed()));
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until && got.lock().unwrap().is_none() {
             hb.spin(&t, Duration::from_millis(5));
@@ -983,13 +895,7 @@ fn refresh_mode(outdir: &str, out: &mut Out) {
         if let Some(img) = t.cached(w.wid) {
             let path = format!("{outdir}/refresh_{}.png", w.wid);
             let r = write_png(&img, &path);
-            out.line(&format!(
-                "  png wid={} owner={:?} {:?} {} -> {path}",
-                w.wid,
-                w.owner,
-                r,
-                stats(&img)
-            ));
+            out.line(&format!("  png wid={} owner={:?} {:?} {} -> {path}", w.wid, w.owner, r, stats(&img)));
         }
     }
 }

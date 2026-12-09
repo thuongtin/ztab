@@ -24,8 +24,8 @@ use std::time::Duration;
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{CFRetained, CFRunLoop, CGPoint, CGRect, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID,
-    CGEventTapLocation, CGEventType, CGGetActiveDisplayList, CGMouseButton,
+    CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventType, CGGetActiveDisplayList, CGMouseButton,
 };
 
 const OPTION: u16 = 0x3A;
@@ -82,7 +82,9 @@ fn last_commit_wid() -> Option<u32> {
     line.split("commit: wid=").nth(1)?.split(' ').next()?.parse().ok()
 }
 /// Panel frame and tile centers (wid -> point) of the currently shown panel, from ZTab's log.
-fn panel() -> Option<((f64, f64, f64, f64), Vec<(u32, CGPoint)>)> {
+type PanelInfo = ((f64, f64, f64, f64), Vec<(u32, CGPoint)>);
+
+fn panel() -> Option<PanelInfo> {
     let log = ztab_log();
     let line = log.lines().rev().find(|l| l.contains("panel shown:") || l.contains("panel hidden"))?;
     let rest = line.split("cg_frame=").nth(1)?;
@@ -149,7 +151,7 @@ fn wait_for<T>(secs: f64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
 }
 fn osa(script: &str) -> String {
     let o = Command::new("osascript").args(["-e", script]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().to_string() + &String::from_utf8_lossy(&o.stderr).trim().to_string()
+    String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim()
 }
 fn displays() -> Vec<CGRect> {
     let mut ids = [0 as CGDirectDisplayID; 16];
@@ -248,7 +250,13 @@ fn main() {
             let now = find_win(w.wid);
             let restored = now.as_ref().map(|x| !x.minimized).unwrap_or(false);
             let ok = was_min && clicked && committed == Some(w.wid) && restored && front_wid() == Some(w.wid);
-            report(ok, format!("minimized window {}: was_min={was_min} clicked={clicked} committed={committed:?} restored={restored} front={front:?}", w.wid));
+            report(
+                ok,
+                format!(
+                    "minimized window {}: was_min={was_min} clicked={clicked} committed={committed:?} restored={restored} front={front:?}",
+                    w.wid
+                ),
+            );
             osa("tell application \"Finder\" to close window \"ztab-e2e-min\"");
         }
     }
@@ -287,8 +295,16 @@ fn main() {
                 .unwrap_or(false);
             let front = front_wid();
             let ok = hidden && clicked && committed == Some(w.wid) && unhidden && front == Some(w.wid);
-            report(ok, format!("hidden-app window {}: hidden={hidden} clicked={clicked} committed={committed:?} unhidden={unhidden} front={front:?}", w.wid));
-            osa("tell application \"TextEdit\" to close (every document whose name is \"ztab-e2e-hidden.txt\") saving no");
+            report(
+                ok,
+                format!(
+                    "hidden-app window {}: hidden={hidden} clicked={clicked} committed={committed:?} unhidden={unhidden} front={front:?}",
+                    w.wid
+                ),
+            );
+            osa(
+                "tell application \"TextEdit\" to close (every document whose name is \"ztab-e2e-hidden.txt\") saving no",
+            );
             if !textedit_was_running {
                 osa("tell application \"TextEdit\" to quit");
             }
@@ -317,7 +333,12 @@ fn main() {
     let grouped = grouped_by_app(&order);
     let front = front_wid();
     report(
-        order.len() >= 3 && opened.contains("reverse=true") && grouped && committed.is_some() && committed == expected && front == committed,
+        order.len() >= 3
+            && opened.contains("reverse=true")
+            && grouped
+            && committed.is_some()
+            && committed == expected
+            && front == committed,
         format!(
             "shift+option+tab: {} windows, grouped by app={grouped}, expected the last one={expected:?} committed={committed:?} front={front:?} \
              (the MRU order ends with {mru_last:?}: tells the rule from the least recently used window={})",
@@ -334,17 +355,25 @@ fn main() {
     // window of the user's: one step back must be rev-b. The session is held and released only
     // when rev-b is preselected (Esc otherwise), so it never switches to a window of the user's;
     // it is skipped when the user has a minimized Finder window (that one would come after rev-b).
-    let user_min: Vec<u32> = windows::list_windows().into_iter().filter(|w| w.app_name == "Finder" && w.minimized).map(|w| w.wid).collect();
+    let user_min: Vec<u32> =
+        windows::list_windows().into_iter().filter(|w| w.app_name == "Finder" && w.minimized).map(|w| w.wid).collect();
     let rev_names = ["ztab-e2e-rev-a", "ztab-e2e-rev-b", "ztab-e2e-rev-c"];
     if !user_min.is_empty() {
-        report(true, format!("shift+option+` from a current window: SKIPPED, the user has minimized Finder windows {user_min:?}"));
+        report(
+            true,
+            format!(
+                "shift+option+` from a current window: SKIPPED, the user has minimized Finder windows {user_min:?}"
+            ),
+        );
     } else {
         let mut rev: Vec<Option<u32>> = Vec::new();
         for name in rev_names {
             let d = format!("{scratch}/{name}");
             let _ = std::fs::create_dir_all(&d);
             let _ = Command::new("open").args(["-a", "Finder", &d]).status();
-            let w = wait_for(8.0, || windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name));
+            let w = wait_for(8.0, || {
+                windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name)
+            });
             if let Some(w) = &w {
                 wait_for(4.0, || (front_wid() == Some(w.wid)).then_some(()));
             }
@@ -390,7 +419,13 @@ fn main() {
                     && order.last() == Some(&rb);
                 let tells_apart = mru.last().is_some() && mru.last() != order.last();
                 report(
-                    min && before == Some(rc) && layout_ok && tells_apart && go && committed == Some(rb) && front == Some(rb) && restored == Some(true),
+                    min && before == Some(rc)
+                        && layout_ok
+                        && tells_apart
+                        && go
+                        && committed == Some(rb)
+                        && front == Some(rb)
+                        && restored == Some(true),
                     format!(
                         "shift+option+` from a current window: rev-a={ra} rev-b={rb} (minimized={min}) rev-c={rc} before={before:?} \
                          order={order:?} mru={mru:?} (current first, rev-b last={layout_ok}; MRU ends elsewhere={tells_apart}) \
@@ -398,7 +433,10 @@ fn main() {
                     ),
                 );
             }
-            _ => report(false, format!("shift+option+` from a current window: scratch Finder windows did not appear: {rev:?}")),
+            _ => report(
+                false,
+                format!("shift+option+` from a current window: scratch Finder windows did not appear: {rev:?}"),
+            ),
         }
         for name in rev_names {
             osa(&format!("tell application \"Finder\" to close window \"{name}\""));
@@ -411,20 +449,23 @@ fn main() {
     // suite opens two scratch Finder windows itself (it must not depend on the user having one
     // open), each activated with `open -a` and kept in front past ZTab's settle time so both are
     // in its MRU history: from same-2, ⌥` goes to same-1, a second ⌥` back to same-2.
-    let same_dirs: Vec<String> = ["ztab-e2e-same-1", "ztab-e2e-same-2"].iter().map(|n| format!("{scratch}/{n}")).collect();
+    let same_dirs: Vec<String> =
+        ["ztab-e2e-same-1", "ztab-e2e-same-2"].iter().map(|n| format!("{scratch}/{n}")).collect();
     let mut same: Vec<Option<u32>> = Vec::new();
     for d in &same_dirs {
         let _ = std::fs::create_dir_all(d);
         let name = std::path::Path::new(d).file_name().unwrap().to_string_lossy().to_string();
         let _ = Command::new("open").args(["-a", "Finder", d]).status();
-        let w = wait_for(8.0, || windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name));
+        let w =
+            wait_for(8.0, || windows::list_windows().into_iter().find(|w| w.app_name == "Finder" && w.title == name));
         if let Some(w) = &w {
             wait_for(4.0, || (front_wid() == Some(w.wid)).then_some(()));
         }
         sleep(Duration::from_millis(900));
         same.push(w.map(|w| w.wid));
     }
-    let finder: Vec<u32> = windows::list_windows().into_iter().filter(|w| w.app_name == "Finder").map(|w| w.wid).collect();
+    let finder: Vec<u32> =
+        windows::list_windows().into_iter().filter(|w| w.app_name == "Finder").map(|w| w.wid).collect();
     let before = front_wid();
     let grave = || {
         let n0 = commit_count();

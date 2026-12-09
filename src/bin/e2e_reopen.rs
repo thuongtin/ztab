@@ -54,7 +54,8 @@ fn windows_of(pid: i32) -> Vec<CFRetained<AXUIElement>> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let (Some(out), Some(cmd), Some(pid)) = (args.get(1), args.get(2), args.get(3).and_then(|p| p.parse::<i32>().ok())) else {
+    let (Some(out), Some(cmd), Some(pid)) = (args.get(1), args.get(2), args.get(3).and_then(|p| p.parse::<i32>().ok()))
+    else {
         eprintln!("usage: e2e_reopen <out> windows <pid> | e2e_reopen <out> close <pid> <title>");
         std::process::exit(2);
     };
@@ -63,9 +64,17 @@ fn main() {
         "windows" => {
             for w in windows_of(pid) {
                 let title = str_attr(&w, "AXTitle").unwrap_or_default();
-                let main = attr(&w, "AXMain").and_then(|v| v.downcast_ref::<objc2_core_foundation::CFBoolean>().map(|b| b.as_bool()));
-                let msg = ["ztab.message", "ztab.setup.message"].iter().find_map(|id| find_id(&w, id, 4)).and_then(|e| str_attr(&e, "AXValue"));
-                lines.push(format!("window {title:?} main={} message={:?}", u8::from(main == Some(true)), msg.unwrap_or_default()));
+                let main = attr(&w, "AXMain")
+                    .and_then(|v| v.downcast_ref::<objc2_core_foundation::CFBoolean>().map(|b| b.as_bool()));
+                let msg = ["ztab.message", "ztab.setup.message"]
+                    .iter()
+                    .find_map(|id| find_id(&w, id, 4))
+                    .and_then(|e| str_attr(&e, "AXValue"));
+                lines.push(format!(
+                    "window {title:?} main={} message={:?}",
+                    u8::from(main == Some(true)),
+                    msg.unwrap_or_default()
+                ));
             }
         }
         "close" => {

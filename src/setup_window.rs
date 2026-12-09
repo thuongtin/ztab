@@ -15,8 +15,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBackingStoreType, NSButton, NSColor, NSEvent, NSFont, NSScreen, NSTextAlignment, NSTextField,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility, NSApplication, NSBackingStoreType, NSButton, NSColor, NSEvent, NSFont, NSScreen, NSTextAlignment,
+    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 
@@ -177,7 +177,9 @@ impl SetupWindow {
         let x0 = 24.0;
         let button = |title: &str, action, id: &str| {
             // SAFETY: target/action valid for the window's lifetime (the target is kept in `self`).
-            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target_obj), Some(action), mtm) };
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target_obj), Some(action), mtm)
+            };
             set_id(&b, id);
             b
         };
@@ -259,7 +261,10 @@ impl SetupWindow {
                 .iter()
                 .find(|s| {
                     let f = s.frame();
-                    m.x >= f.origin.x && m.x <= f.origin.x + f.size.width && m.y >= f.origin.y && m.y <= f.origin.y + f.size.height
+                    m.x >= f.origin.x
+                        && m.x <= f.origin.x + f.size.width
+                        && m.y >= f.origin.y
+                        && m.y <= f.origin.y + f.size.height
                 })
                 .or_else(|| NSScreen::mainScreen(mtm));
             if let Some(s) = screen {
@@ -292,7 +297,11 @@ impl SetupWindow {
 
     /// Accessibility's row.
     pub fn set_ax(&self, granted: bool, grant_title: &str) {
-        self.set_row(Perm::Accessibility, if granted { ScreenRow::Granted } else { ScreenRow::NotGranted }, grant_title);
+        self.set_row(
+            Perm::Accessibility,
+            if granted { ScreenRow::Granted } else { ScreenRow::NotGranted },
+            grant_title,
+        );
     }
 
     /// A row: its status text and colour, and the "Grant…" button (hidden once granted).

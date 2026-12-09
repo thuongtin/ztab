@@ -33,8 +33,12 @@ pub enum Tap {
 pub enum Model {
     NotStarted,
     /// Started `secs` ago, some apps not read yet.
-    Starting { secs: f64 },
-    Ready { windows: usize },
+    Starting {
+        secs: f64,
+    },
+    Ready {
+        windows: usize,
+    },
 }
 
 /// The login agent, checked (and repaired) on the settings thread.
@@ -43,10 +47,20 @@ pub enum Login {
     Off,
     On,
     /// It started a removed (`existed: false`) or another copy (`from`); it starts this one now.
-    Repointed { from: String, existed: bool },
-    RepointFailed { from: String, error: String },
+    Repointed {
+        from: String,
+        existed: bool,
+    },
+    RepointFailed {
+        from: String,
+        error: String,
+    },
     /// It starts another program, left as it is: this copy is not an installed one (`why`).
-    LeftElsewhere { program: String, exists: bool, why: String },
+    LeftElsewhere {
+        program: String,
+        exists: bool,
+        why: String,
+    },
 }
 
 /// What to do with the login agent, from its state and whether this copy is an installed one
@@ -132,14 +146,23 @@ pub const STALL_NOTE_MS: f64 = 2000.0;
 pub const MODEL_NOTE_S: f64 = 30.0;
 
 pub fn plan(i: &Inputs) -> Plan {
-    let mut p = Plan { ui: Ui::Settings, restart: None, start_model: false, fixed: i.launch_notes.clone(), problems: vec![], notes: vec![] };
+    let mut p = Plan {
+        ui: Ui::Settings,
+        restart: None,
+        start_model: false,
+        fixed: i.launch_notes.clone(),
+        problems: vec![],
+        notes: vec![],
+    };
     if let Some(path) = &i.replaced {
         if !i.restarted_by_health {
             // The binary opened by hand is the new one: run it (it checks everything else).
             p.restart = Some(Restart::Replaced(path.clone()));
             return p;
         }
-        p.problems.push(format!("another ZTab binary is installed at {path}, and restarting did not run it (quit ZTab and open it again)"));
+        p.problems.push(format!(
+            "another ZTab binary is installed at {path}, and restarting did not run it (quit ZTab and open it again)"
+        ));
     }
     if !i.ax {
         p.ui = Ui::Setup("Accessibility is not granted");
@@ -150,7 +173,10 @@ pub fn plan(i: &Inputs) -> Plan {
         p.notes.push("Thumbnails are off (no Screen Recording); Set Up ZTab… in the menu turns them on.".into());
     } else if !i.screen_at_launch {
         if i.restart_saw_screen {
-            p.problems.push("Screen Recording is on, but macOS has not given it to this ZTab yet (quit ZTab and open it again)".into());
+            p.problems.push(
+                "Screen Recording is on, but macOS has not given it to this ZTab yet (quit ZTab and open it again)"
+                    .into(),
+            );
         } else {
             p.restart = Some(Restart::ScreenRecording);
         }
@@ -378,8 +404,21 @@ mod tests {
     #[test]
     fn healthy_shows_the_shortcut() {
         let p = plan(&healthy());
-        assert_eq!(p, Plan { ui: Ui::Settings, restart: None, start_model: false, fixed: vec![], problems: vec![], notes: vec![] });
-        assert_eq!(message(&p, "hold ⌥ and press Tab"), ("ZTab is running: hold ⌥ and press Tab to switch windows.".to_string(), false));
+        assert_eq!(
+            p,
+            Plan {
+                ui: Ui::Settings,
+                restart: None,
+                start_model: false,
+                fixed: vec![],
+                problems: vec![],
+                notes: vec![]
+            }
+        );
+        assert_eq!(
+            message(&p, "hold ⌥ and press Tab"),
+            ("ZTab is running: hold ⌥ and press Tab to switch windows.".to_string(), false)
+        );
     }
 
     #[test]
@@ -407,11 +446,15 @@ mod tests {
 
     #[test]
     fn tap_switched_off_is_fixed_in_place() {
-        let p = plan(&Inputs { tap: Tap::Installed { was_enabled: false, enabled: true, responsive: true }, ..healthy() });
+        let p =
+            plan(&Inputs { tap: Tap::Installed { was_enabled: false, enabled: true, responsive: true }, ..healthy() });
         assert_eq!(p.restart, None);
         assert_eq!(p.fixed.len(), 1);
         let (m, warn) = message(&p, "hold ⌥ and press Tab");
-        assert!(m.starts_with("ZTab is running: hold ⌥ and press Tab") && m.contains("Fixed: ⌥Tab's keyboard hook"), "{m}");
+        assert!(
+            m.starts_with("ZTab is running: hold ⌥ and press Tab") && m.contains("Fixed: ⌥Tab's keyboard hook"),
+            "{m}"
+        );
         assert!(!warn);
     }
 
@@ -463,20 +506,34 @@ mod tests {
 
     #[test]
     fn login_item_is_repointed_only_when_it_was_on() {
-        let elsewhere = LoginState::Elsewhere { program: "/Applications/Old.app/Contents/MacOS/ztab".into(), exists: false };
+        let elsewhere =
+            LoginState::Elsewhere { program: "/Applications/Old.app/Contents/MacOS/ztab".into(), exists: false };
         assert_eq!(login_repair(&elsewhere, Ok(())), LoginRepair::Repoint);
-        assert_eq!(login_repair(&elsewhere, Err("a development build")), LoginRepair::Leave("a development build".into()));
+        assert_eq!(
+            login_repair(&elsewhere, Err("a development build")),
+            LoginRepair::Leave("a development build".into())
+        );
         assert_eq!(login_repair(&LoginState::Off, Ok(())), LoginRepair::Keep, "never turned on");
         assert_eq!(login_repair(&LoginState::On, Ok(())), LoginRepair::Keep);
-        let p = plan(&Inputs { login: Login::Repointed { from: "/Gone/ZTab.app/Contents/MacOS/ztab".into(), existed: false }, ..healthy() });
+        let p = plan(&Inputs {
+            login: Login::Repointed { from: "/Gone/ZTab.app/Contents/MacOS/ztab".into(), existed: false },
+            ..healthy()
+        });
         let (m, warn) = message(&p, "hold ⌥ and press Tab");
-        assert!(m.contains("Fixed: start at login pointed at a removed copy (/Gone/ZTab.app/Contents/MacOS/ztab)"), "{m}");
+        assert!(
+            m.contains("Fixed: start at login pointed at a removed copy (/Gone/ZTab.app/Contents/MacOS/ztab)"),
+            "{m}"
+        );
         assert!(!warn);
         let p = plan(&Inputs { login: Login::Off, ..healthy() });
         assert!(p.fixed.is_empty() && p.notes.is_empty());
-        let p = plan(&Inputs { login: Login::LeftElsewhere { program: "/x".into(), exists: true, why: "a development build".into() }, ..healthy() });
+        let p = plan(&Inputs {
+            login: Login::LeftElsewhere { program: "/x".into(), exists: true, why: "a development build".into() },
+            ..healthy()
+        });
         assert_eq!(p.notes.len(), 1);
-        let p = plan(&Inputs { login: Login::RepointFailed { from: "/x".into(), error: "denied".into() }, ..healthy() });
+        let p =
+            plan(&Inputs { login: Login::RepointFailed { from: "/x".into(), error: "denied".into() }, ..healthy() });
         assert!(message(&p, "x").1);
     }
 
@@ -485,21 +542,27 @@ mod tests {
         let p = plan(&Inputs { lock: LockCheck::Retaken, socket: SocketCheck::Rebound, ..healthy() });
         assert_eq!(p.fixed.len(), 2);
         // Reached only when the other one did not answer (one that answers is handed over to).
-        let p = plan(&Inputs { lock: LockCheck::OtherHolder(vec![123]), socket: SocketCheck::LeftToHolder, ..healthy() });
+        let p =
+            plan(&Inputs { lock: LockCheck::OtherHolder(vec![123]), socket: SocketCheck::LeftToHolder, ..healthy() });
         let (m, warn) = message(&p, "x");
         assert!(warn && m.contains("another ZTab holds the single-instance lock (pid 123) and does not answer"), "{m}");
         assert!(p.fixed.is_empty(), "the socket left to the other one is not a fix: {p:?}");
         let p = plan(&Inputs { secure_input: Some(Some("Terminal".into())), longest_stall_ms: 2500.0, ..healthy() });
         assert_eq!(p.notes.len(), 2);
         assert!(!message(&p, "x").1, "notes are not warnings");
-        let p = plan(&Inputs { launch_notes: vec!["replaced a ZTab that did not respond (pid 9)".into()], ..healthy() });
+        let p =
+            plan(&Inputs { launch_notes: vec!["replaced a ZTab that did not respond (pid 9)".into()], ..healthy() });
         assert!(message(&p, "x").0.contains("Fixed: replaced a ZTab that did not respond (pid 9)."));
     }
 
     #[test]
     fn launch_feedback_rule() {
         assert_eq!(launch_feedback(LaunchKind::ByHand, false, false), Feedback::Show);
-        assert_eq!(launch_feedback(LaunchKind::ByHand, true, false), Feedback::None, "the Set up window is the feedback");
+        assert_eq!(
+            launch_feedback(LaunchKind::ByHand, true, false),
+            Feedback::None,
+            "the Set up window is the feedback"
+        );
         assert_eq!(launch_feedback(LaunchKind::Launchd, false, false), Feedback::None);
         assert_eq!(launch_feedback(LaunchKind::Scripted, false, false), Feedback::None);
         assert_eq!(launch_feedback(LaunchKind::Launchd, false, true), Feedback::Show, "after a health restart");
@@ -511,7 +574,11 @@ mod tests {
         // The launch event's login-item mark: like launchd.
         assert_eq!(feedback_for_launch_event(Feedback::Show, true, false), Feedback::None);
         assert_eq!(feedback_for_launch_event(Feedback::IfProblems, true, false), Feedback::None);
-        assert_eq!(feedback_for_launch_event(Feedback::Show, true, true), Feedback::Show, "a health restart still shows");
+        assert_eq!(
+            feedback_for_launch_event(Feedback::Show, true, true),
+            Feedback::Show,
+            "a health restart still shows"
+        );
         assert_eq!(feedback_for_launch_event(Feedback::Show, false, false), Feedback::Show);
     }
 
@@ -520,17 +587,24 @@ mod tests {
         let fine = plan(&healthy());
         assert!(!worth_showing(&fine), "{fine:?}");
         // Notes alone (thumbnails off, secure input) are not worth a window right after login.
-        let notes = plan(&Inputs { secure_input: Some(Some("Terminal".into())), longest_stall_ms: 5000.0, ..healthy() });
+        let notes =
+            plan(&Inputs { secure_input: Some(Some("Terminal".into())), longest_stall_ms: 5000.0, ..healthy() });
         assert!(!notes.notes.is_empty() && !worth_showing(&notes), "{notes:?}");
-        let fixed = plan(&Inputs { login: Login::Repointed { from: "/Applications/Gone.app/Contents/MacOS/ztab".into(), existed: false }, ..healthy() });
+        let fixed = plan(&Inputs {
+            login: Login::Repointed { from: "/Applications/Gone.app/Contents/MacOS/ztab".into(), existed: false },
+            ..healthy()
+        });
         assert!(worth_showing(&fixed), "{fixed:?}");
-        let broken = plan(&Inputs { tap: Tap::Installed { was_enabled: true, enabled: true, responsive: false }, ..healthy() });
+        let broken =
+            plan(&Inputs { tap: Tap::Installed { was_enabled: true, enabled: true, responsive: false }, ..healthy() });
         assert!(worth_showing(&broken), "a restart: {broken:?}");
         let no_ax = plan(&Inputs { ax: false, tap: Tap::NoAccess, ..healthy() });
         assert!(worth_showing(&no_ax), "the Set up window: {no_ax:?}");
-        let other = plan(&Inputs { lock: LockCheck::OtherHolder(vec![7]), socket: SocketCheck::LeftToHolder, ..healthy() });
+        let other =
+            plan(&Inputs { lock: LockCheck::OtherHolder(vec![7]), socket: SocketCheck::LeftToHolder, ..healthy() });
         assert!(worth_showing(&other) && other.problems.iter().any(|p| p.contains("pid 7")), "{other:?}");
-        let noted = plan(&Inputs { launch_notes: vec!["replaced a ZTab that did not respond (pid 9)".into()], ..healthy() });
+        let noted =
+            plan(&Inputs { launch_notes: vec!["replaced a ZTab that did not respond (pid 9)".into()], ..healthy() });
         assert!(worth_showing(&noted), "a takeover is shown: {noted:?}");
     }
 

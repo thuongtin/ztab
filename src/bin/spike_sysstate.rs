@@ -19,16 +19,13 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep,
-    NSCompositingOperation, NSGraphicsContext, NSImage, NSRunningApplication, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation,
+    NSGraphicsContext, NSImage, NSRunningApplication, NSWorkspace,
 };
-use objc2_core_foundation::{
-    CFDictionary, CFRetained, CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode,
-};
+use objc2_core_foundation::{CFDictionary, CFRetained, CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
-    CGBitmapContextGetData, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGSessionCopyCurrentDictionary,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
+    CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGSessionCopyCurrentDictionary,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
@@ -95,8 +92,7 @@ fn spin(secs: f64) {
 fn bitmap(px: usize) -> CFRetained<CGContext> {
     let cs = CGColorSpace::new_device_rgb().unwrap();
     let info = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
-    unsafe { CGBitmapContextCreate(std::ptr::null_mut::<c_void>(), px, px, 8, 0, Some(&cs), info) }
-        .unwrap()
+    unsafe { CGBitmapContextCreate(std::ptr::null_mut::<c_void>(), px, px, 8, 0, Some(&cs), info) }.unwrap()
 }
 
 /// Draw `img` into `ctx` at (x, y, px, px) through AppKit, as ui.rs does.
@@ -163,7 +159,10 @@ fn dump_session_dict(tag: &str) {
         let v = dict.objectForKey(&NSString::from_str(k)).unwrap();
         let cls = v.class().name().to_string_lossy().into_owned();
         if k.contains("Secure") || k.contains("Locked") || k.contains("OnConsole") {
-            parts.push(format!("{k}={:?}({cls})", { let d: Retained<NSString> = unsafe { objc2::msg_send![&*v, description] }; d.to_string() }));
+            parts.push(format!("{k}={:?}({cls})", {
+                let d: Retained<NSString> = unsafe { objc2::msg_send![&*v, description] };
+                d.to_string()
+            }));
         } else {
             parts.push(format!("{k}({cls})"));
         }
@@ -223,7 +222,10 @@ fn time_secure_input(tag: &str, n: usize) -> (Option<sysstate::SecureInput>, Opt
     std::thread::sleep(Duration::from_millis(30));
     let settled = sysstate::secure_input();
     line(&format!("  [{tag}] frontmost pid {front:?}"));
-    line(&format!("      secure_input()     first {main_first:?} in {}; after loop+30ms {settled:?}", ms(main_first_t)));
+    line(&format!(
+        "      secure_input()     first {main_first:?} in {}; after loop+30ms {settled:?}",
+        ms(main_first_t)
+    ));
     line(&format!("      secure_input_now() {now:?} in {}", ms(now_t)));
     line(&format!("      x{n} secure_input() [main path]: {}; pid unknown in {unnamed}", stats(&mut whole)));
     line(&format!("      x{n} secure_input_now():         {}", stats(&mut nowv)));
@@ -240,7 +242,13 @@ fn time_secure_input(tag: &str, n: usize) -> (Option<sysstate::SecureInput>, Opt
 
 /// An ON sample passes when the reported pid is the expected holder or the frontmost app
 /// (observed: with a background holder WindowServer reports the frontmost app).
-fn check_on(failures: &mut Vec<String>, what: &str, r: &Option<sysstate::SecureInput>, front: Option<i32>, holder: i32) {
+fn check_on(
+    failures: &mut Vec<String>,
+    what: &str,
+    r: &Option<sysstate::SecureInput>,
+    front: Option<i32>,
+    holder: i32,
+) {
     match r {
         Some(s) if s.pid == Some(holder) => line(&format!("  OK {what}: reports the holder {s:?}")),
         Some(s) if s.pid.is_some() && s.pid == front => {
@@ -383,11 +391,7 @@ fn main() {
     }
     {
         let exe = std::env::current_exe().unwrap();
-        let mut child = Command::new(exe)
-            .args(["--hold-secure", "400"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = Command::new(exe).args(["--hold-secure", "400"]).stdout(Stdio::piped()).spawn().unwrap();
         let cpid = child.id() as i32;
         let mut l = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut l).unwrap();
@@ -481,11 +485,7 @@ fn main() {
     line("== stall detector (period 10 ms, threshold 50 ms) + IconPrefetcher, 5.5 s window");
     spin(0.3); // let the run loop settle before measuring
     *T0.lock().unwrap() = Some(Instant::now());
-    let det = sysstate::StallDetector::start(
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        stall_log,
-    );
+    let det = sysstate::StallDetector::start(Duration::from_millis(10), Duration::from_millis(50), stall_log);
     spin(0.5);
     line(&format!("  [+{:.0}] idle 0.5 s: stalls {:?}", since0(), det.stalls()));
 
@@ -543,7 +543,11 @@ fn main() {
         ms(get2_max),
         ms(draw_max)
     ));
-    line(&format!("  bogus pid {bogus}: get -> {:?}, is_loaded {}", icons.get(bogus).is_some(), icons.is_loaded(bogus)));
+    line(&format!(
+        "  bogus pid {bogus}: get -> {:?}, is_loaded {}",
+        icons.get(bogus).is_some(),
+        icons.is_loaded(bogus)
+    ));
 
     // Block the main thread once, at about +2.5 s.
     while since0() < 2500.0 {
@@ -648,17 +652,23 @@ fn main() {
     }
 }
 
-
 fn diag_36(pid: i32) {
-    let Some(icon) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|a| a.icon()) else { return };
+    let Some(icon) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|a| a.icon()) else {
+        return;
+    };
     let px = 36usize;
     let a = bitmap(px);
     draw_nsimage(&a, &icon, 0.0, 0.0, px as f64);
     let pa = pixels(&a, px);
-    let d = |p: &[u8]| pa.iter().zip(p).map(|(x, y)| (*x as i32 - *y as i32).abs() as f64).sum::<f64>() / pa.len() as f64;
+    let d =
+        |p: &[u8]| pa.iter().zip(p).map(|(x, y)| (*x as i32 - *y as i32).abs() as f64).sum::<f64>() / pa.len() as f64;
     let draw_cg = |cg: &CGImage| {
         let c = bitmap(px);
-        CGContext::draw_image(Some(&c), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(px as f64, px as f64)), Some(cg));
+        CGContext::draw_image(
+            Some(&c),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(px as f64, px as f64)),
+            Some(cg),
+        );
         pixels(&c, px)
     };
     let mut r = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(px as f64, px as f64));
@@ -678,7 +688,12 @@ fn diag_36(pid: i32) {
     let dd = bitmap(px);
     draw_nsimage(&dd, &single, 0.0, 0.0, px as f64);
     let pd = pixels(&dd, px);
-    line(&format!("  diag36 pid {pid}: CGImageForProposedRect(nil ctx) {bw}px diff {:.2}; (bitmap ctx) {cw}px diff {:.2}; single-rep NSImage diff {:.2}", d(&pb), d(&pc), d(&pd)));
+    line(&format!(
+        "  diag36 pid {pid}: CGImageForProposedRect(nil ctx) {bw}px diff {:.2}; (bitmap ctx) {cw}px diff {:.2}; single-rep NSImage diff {:.2}",
+        d(&pb),
+        d(&pc),
+        d(&pd)
+    ));
 }
 
 fn save_png(cg: &CGImage, path: &str) {

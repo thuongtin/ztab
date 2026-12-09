@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use hotkey::{Hotkey, HotkeyEvent, HotkeyHandle, keycode};
 use objc2_core_foundation::{CFMachPort, CFRunLoop, kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventTapProxy, CGEventType, CGPreflightScreenCaptureAccess,
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
+    CGEventType, CGPreflightScreenCaptureAccess,
 };
 
 const MAGIC: i64 = 0x5A7AB;
@@ -60,10 +60,7 @@ unsafe extern "C-unwind" fn sentinel_cb(
     let code = CGEvent::integer_value_field(Some(ev), CGEventField::KeyboardEventKeycode) as u16;
     let flags = CGEvent::flags(Some(ev)).0;
     let rep = CGEvent::integer_value_field(Some(ev), CGEventField::KeyboardEventAutorepeat) != 0;
-    log(format!(
-        "  sentinel saw {} code=0x{code:02X} flags=0x{flags:X} autorepeat={rep}",
-        type_name(ty.0)
-    ));
+    log(format!("  sentinel saw {} code=0x{code:02X} flags=0x{flags:X} autorepeat={rep}", type_name(ty.0)));
     SENTINEL.lock().unwrap().push((ty.0, code, flags, rep));
     std::ptr::null_mut() // swallow tagged synthetic events so they never reach apps
 }
@@ -81,8 +78,7 @@ fn post(code: u16, down: bool, flags: CGEventFlags, autorepeat: bool) {
 
 fn marker(name: &str) {
     if name.starts_with("S2") {
-        *S2_START.lock().unwrap() =
-            Some((HOTKEY_EVENTS.lock().unwrap().len(), SENTINEL.lock().unwrap().len()));
+        *S2_START.lock().unwrap() = Some((HOTKEY_EVENTS.lock().unwrap().len(), SENTINEL.lock().unwrap().len()));
     }
     log(format!("-- poster: {name}"));
     std::thread::sleep(Duration::from_millis(150));
@@ -190,7 +186,9 @@ fn main() {
     if stall {
         STALL_MS.store(2500, std::sync::atomic::Ordering::SeqCst);
     }
-    let alttab = std::process::Command::new("/usr/bin/pgrep").args(["-x", "AltTab"]).output()
+    let alttab = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", "AltTab"])
+        .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace('\n', ","))
         .unwrap_or_default();
     log(format!("AltTab running: pid(s) [{alttab}]"));
@@ -202,7 +200,12 @@ fn main() {
     static SLOT: std::sync::OnceLock<HotkeyHandle> = std::sync::OnceLock::new();
     let t0 = Instant::now();
     let handler = Box::new(move |ev: HotkeyEvent, _session: u64| {
-        log(format!("EVENT {:?} at {:.3}s (open now={:?})", ev, t0.elapsed().as_secs_f64(), SLOT.get().map(|h| h.is_open())));
+        log(format!(
+            "EVENT {:?} at {:.3}s (open now={:?})",
+            ev,
+            t0.elapsed().as_secs_f64(),
+            SLOT.get().map(|h| h.is_open())
+        ));
         HOTKEY_EVENTS.lock().unwrap().push(ev);
         let ms = STALL_MS.swap(0, std::sync::atomic::Ordering::SeqCst);
         if ms > 0 && matches!(ev, HotkeyEvent::Open { .. }) {
@@ -284,12 +287,7 @@ fn main() {
     while Instant::now() < deadline {
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.25, false);
     }
-    log(format!(
-        "end: is_open={} enabled={} disabled_count={}",
-        hk.is_open(),
-        hk.is_enabled(),
-        hk.disabled_count()
-    ));
+    log(format!("end: is_open={} enabled={} disabled_count={}", hk.is_open(), hk.is_enabled(), hk.disabled_count()));
 
     if stall {
         check_stall(hk.disabled_count(), hk.is_enabled());
@@ -304,23 +302,36 @@ fn main() {
 fn check() {
     use HotkeyEvent::*;
     let expected = vec![
-        Open { reverse: false }, Next, Prev, Commit,
-        Open { reverse: false }, Next, Next, Up, Down, Prev, Next, Cancel,
-        OpenSameApp { reverse: false }, Commit,
-        Open { reverse: true }, Commit,
+        Open { reverse: false },
+        Next,
+        Prev,
+        Commit,
+        Open { reverse: false },
+        Next,
+        Next,
+        Up,
+        Down,
+        Prev,
+        Next,
+        Cancel,
+        OpenSameApp { reverse: false },
+        Commit,
+        Open { reverse: true },
+        Commit,
     ];
     let got = HOTKEY_EVENTS.lock().unwrap().clone();
     log(format!("CHECK hotkey events match expected: {} (got {:?})", got == expected, got));
 
     let s = SENTINEL.lock().unwrap().clone();
-    let downs_ups: Vec<(u32, u16, u64)> =
-        s.iter().filter(|e| e.0 != 12).map(|e| (e.0, e.1, e.2)).collect();
+    let downs_ups: Vec<(u32, u16, u64)> = s.iter().filter(|e| e.0 != 12).map(|e| (e.0, e.1, e.2)).collect();
     let alt = CGEventFlags::MaskAlternate.0;
     let cmd = CGEventFlags::MaskCommand.0;
     // Only the plain Tab (B) and Cmd+Opt+Tab (E) key events may get past the hotkey tap.
     let expected_pass = vec![
-        (10, keycode::TAB, 0), (11, keycode::TAB, 0),
-        (10, keycode::TAB, alt | cmd), (11, keycode::TAB, alt | cmd),
+        (10, keycode::TAB, 0),
+        (11, keycode::TAB, 0),
+        (10, keycode::TAB, alt | cmd),
+        (11, keycode::TAB, alt | cmd),
     ];
     let mask_mods = |f: u64| f & (alt | cmd | CGEventFlags::MaskShift.0 | CGEventFlags::MaskControl.0);
     let got_pass: Vec<(u32, u16, u64)> = downs_ups.iter().map(|&(t, c, f)| (t, c, mask_mods(f))).collect();

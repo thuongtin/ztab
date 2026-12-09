@@ -36,7 +36,12 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-unsafe extern "C-unwind" fn sentinel(_p: CGEventTapProxy, ty: CGEventType, event: NonNull<CGEvent>, _u: *mut c_void) -> *mut CGEvent {
+unsafe extern "C-unwind" fn sentinel(
+    _p: CGEventTapProxy,
+    ty: CGEventType,
+    event: NonNull<CGEvent>,
+    _u: *mut c_void,
+) -> *mut CGEvent {
     // SAFETY: valid event for the duration of the callback.
     let ev = unsafe { event.as_ref() };
     if CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData) == MAGIC {
@@ -115,11 +120,13 @@ fn main() {
         sleep(Duration::from_millis(5));
     };
     let Some((inject_ts, inject_msg)) = injected else {
-        let _ = writeln!(out, "no 'injecting a … main-thread stall' line within 90 s (start ZTab with --inject-stall-ms)");
+        let _ =
+            writeln!(out, "no 'injecting a … main-thread stall' line within 90 s (start ZTab with --inject-stall-ms)");
         let _ = writeln!(out, "RESULT FAIL");
         return;
     };
-    let stall_ms: f64 = inject_msg.trim_start_matches("injecting a ").split(' ').next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let stall_ms: f64 =
+        inject_msg.trim_start_matches("injecting a ").split(' ').next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     sleep(Duration::from_millis(200));
 
     let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState).unwrap();
@@ -134,15 +141,21 @@ fn main() {
     // Let the stall end and ZTab catch up.
     sleep(Duration::from_millis((stall_ms as u64).saturating_sub(200) + 1500));
     let lines = ztab_lines(inject_ts);
-    let stall_end = lines.iter().find(|(_, m)| m.starts_with("main thread stall: ") && m.contains("run loop")).map(|(t, _)| *t);
+    let stall_end =
+        lines.iter().find(|(_, m)| m.starts_with("main thread stall: ") && m.contains("run loop")).map(|(t, _)| *t);
     let seen = SEEN.lock().unwrap().clone();
-    let _ = writeln!(out, "sentinel saw {:?}", seen.iter().map(|(t, ty, c)| format!("{:.3}:{ty}:{c:#x}", t)).collect::<Vec<_>>());
+    let _ = writeln!(
+        out,
+        "sentinel saw {:?}",
+        seen.iter().map(|(t, ty, c)| format!("{:.3}:{ty}:{c:#x}", t)).collect::<Vec<_>>()
+    );
     let _ = writeln!(out, "stall ended at {stall_end:?}");
     for (t, m) in lines.iter().take(12) {
         let _ = writeln!(out, "  ztab [{t:.3}] {}", m.chars().take(200).collect::<String>());
     }
 
-    let flags: Vec<f64> = seen.iter().filter(|(_, ty, _)| *ty == CGEventType::FlagsChanged.0).map(|(t, ..)| *t).collect();
+    let flags: Vec<f64> =
+        seen.iter().filter(|(_, ty, _)| *ty == CGEventType::FlagsChanged.0).map(|(t, ..)| *t).collect();
     let end = stall_end.unwrap_or(f64::MAX);
     check(
         &mut out,
@@ -153,7 +166,9 @@ fn main() {
     let keys = seen.iter().filter(|(_, ty, _)| *ty != CGEventType::FlagsChanged.0).count();
     check(&mut out, "Tab and Esc swallowed by ZTab", keys == 0, format!("{keys} key events got past ZTab"));
     let open = lines.iter().find(|(_, m)| m.starts_with("open: ") && m.contains("tap_to_main_ms="));
-    let tap_at = open.and_then(|(t, m)| Some(*t - m.split("tap_to_main_ms=").nth(1)?.split(' ').next()?.parse::<f64>().ok()? / 1000.0));
+    let tap_at = open.and_then(|(t, m)| {
+        Some(*t - m.split("tap_to_main_ms=").nth(1)?.split(' ').next()?.parse::<f64>().ok()? / 1000.0)
+    });
     check(
         &mut out,
         "the tap took the Open during the stall",
@@ -162,6 +177,11 @@ fn main() {
     );
     let cancelled = lines.iter().any(|(_, m)| m == "cancel");
     let committed = lines.iter().any(|(_, m)| m.starts_with("commit: "));
-    check(&mut out, "session cancelled, no switch", cancelled && !committed, format!("cancel={cancelled} commit={committed}"));
+    check(
+        &mut out,
+        "session cancelled, no switch",
+        cancelled && !committed,
+        format!("cancel={cancelled} commit={committed}"),
+    );
     let _ = writeln!(out, "RESULT {}", if pass { "PASS" } else { "FAIL" });
 }
