@@ -1,5 +1,5 @@
 //! First-run permissions, without AppKit: what the "Set up ZTab" window shows and what its
-//! buttons do (`setup_window.rs` is the window, `main.rs` wires the two together).
+//! buttons do (`setup_window.rs` is the window, `bin/ztab/setup_ctl.rs` wires the two together).
 //!
 //! ZTab needs Accessibility (required: the ⌥Tab event tap, reading and raising windows) and
 //! Screen Recording (optional: window thumbnails). It never asks macOS for either by itself: at
@@ -15,7 +15,7 @@
 //!   (remembered in the settings file, `screen_recording_requested`), the first click of a later
 //!   run opens the page directly too. The request APIs run on a background thread.
 //! * While the window is open the status is checked every second off the main thread
-//!   ([`poll`]). Accessibility takes effect at once (`main.rs` then starts the tap and the window
+//!   ([`poll`]). Accessibility takes effect at once (`setup_ctl.rs` then starts the tap and the window
 //!   model). Screen Recording is only used by a process started after the grant, so ZTab restarts
 //!   itself ([`relaunch_plan`]): a ZTab started by its login agent asks launchd
 //!   (`launchctl kickstart -k`), any other one starts the same bundle again with the same

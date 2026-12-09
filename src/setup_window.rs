@@ -1,6 +1,6 @@
 //! The "Set up ZTab" window (main thread only): one row per permission (status and a "Grant…"
 //! button), a message line, "Restart ZTab" and the main button (Done / Skip Thumbnails / Later).
-//! It only reports what the user did ([`SetupEvent`]) and shows what it is told; `main.rs`
+//! It only reports what the user did ([`SetupEvent`]) and shows what it is told; `setup_ctl.rs`
 //! decides (with `setup.rs`). A line under the message says when ZTab turned its login item on at
 //! this, its first, launch, or could not (empty otherwise).
 //!

@@ -30,7 +30,6 @@
 //! [`HotkeyHandle::close_session`] when there is nothing to show: that closes only the given
 //! session, never a newer one the tap opened meanwhile.
 
-
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::ptr::{self, NonNull};

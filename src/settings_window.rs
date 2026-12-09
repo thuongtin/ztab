@@ -1,10 +1,10 @@
 //! The Settings window (main thread only): show delay slider, start-at-login checkbox, the two
 //! shortcut recorders and "Restore defaults". It only reports what the user did
-//! ([`SettingsEvent`]) and shows what it is told; `main.rs` applies, validates and saves.
+//! ([`SettingsEvent`]) and shows what it is told; `bin/ztab/settings_ctl.rs` applies, validates and saves.
 //!
 //! A recorder is a push button: clicking it starts capturing (title "Type shortcut…"), the next
 //! key with ⌥ / ⌘ / ⌃ is reported as [`SettingsEvent::Recorded`], Esc (or clicking it again,
-//! or the window losing key status) stops. While one captures, `main.rs` tells the event tap to
+//! or the window losing key status) stops. While one captures, `settings_ctl.rs` tells the event tap to
 //! let every key through, so the keys reach this window.
 //!
 //! Every control has an accessibility identifier (`ztab.delay`, `ztab.delay.value`,
@@ -256,7 +256,7 @@ impl Recorder {
         self.ivars().recording.get()
     }
 
-    /// Start capturing: take the keyboard focus, then tell `main.rs` (which pauses the tap).
+    /// Start capturing: take the keyboard focus, then tell `settings_ctl.rs` (which pauses the tap).
     fn start(&self) {
         let Some(w) = self.window() else { return };
         // Another recorder that was capturing stops when it loses the focus.
