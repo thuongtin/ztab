@@ -372,6 +372,8 @@ impl WindowModel {
             }
         }
         let pending = cands.len();
+        // Newest first (frontmost), so the order does not depend on hash map iteration.
+        cands.sort_by_key(|(c, _)| pending_order(c.wid, known[&c.wid].added_at));
         for r in &cg.rows {
             if apps.contains_key(&r.pid) {
                 cands.push((
@@ -933,6 +935,12 @@ impl Asks {
 
 /// Index of the window the user is in, among z-sorted windows (`z_index` == position).
 ///
+/// Sort key of a window AX reported that the CG list does not have yet: the newest first, then
+/// by id (window ids grow, so a tie goes to the newer window as well).
+fn pending_order(wid: u32, added_at: Instant) -> (std::cmp::Reverse<Instant>, std::cmp::Reverse<u32>) {
+    (std::cmp::Reverse(added_at), std::cmp::Reverse(wid))
+}
+
 /// `focused` is the model's current window: the active app's focused window, with its pid. When
 /// that window is not listed (a floating panel, palette or inspector has focus), the app's most
 /// recently used on-screen window stands in for it (else its topmost one): the user is visually
@@ -1338,6 +1346,23 @@ impl State {
         self.wins.get(&wid).is_some_and(|w| !w.minimized && !self.apps.get(&w.pid).is_some_and(|a| a.hidden))
     }
 
+    /// Drop MRU history entries of windows that no longer exist. Windows the model tracks are
+    /// removed from the history when they go away, but CG-only windows (and a window ZTab switched
+    /// to after it vanished from the model) have no destroy notification. `in_cg`: the window is
+    /// in a window-server list that started when the history was at `seq0`; entries made after
+    /// that are kept (the list may predate their window).
+    fn prune_used(&mut self, seq0: u64, in_cg: impl Fn(u32) -> bool) {
+        let cur = self.current.map(|c| c.wid);
+        let (wins, own) = (&self.wins, &self.own_wins);
+        self.used.retain(|wid, seq| {
+            *seq > seq0
+                || Some(*wid) == cur
+                || wins.contains_key(wid)
+                || own.iter().any(|o| o.wid == *wid)
+                || in_cg(*wid)
+        });
+    }
+
     /// `min_seq` of every window flagged minimized (for [`order_mru`]).
     fn minimized_at(&self) -> HashMap<u32, u64> {
         self.wins.iter().filter(|(_, w)| w.minimized).map(|(wid, w)| (*wid, w.min_seq)).collect()
@@ -1634,11 +1659,18 @@ impl Bg {
             if enumerated.is_none() {
                 std::thread::sleep(CG_COALESCE);
             }
-            let mut tracked: HashSet<i32> = shared.lock().apps.keys().copied().collect();
+            let (mut tracked, seq0): (HashSet<i32>, u64) = {
+                let st = shared.lock();
+                (st.apps.keys().copied().collect(), st.seq)
+            };
             tracked.extend(enumerated.iter().flatten());
             let rec = self.screen_recording();
             let l = Arc::new(cg_scan_all(&mut self.spaces, Some(&tracked), rec));
             *shared.cg.lock().unwrap_or_else(|e| e.into_inner()) = l.clone();
+            {
+                let mut st = shared.lock();
+                st.prune_used(seq0, |w| l.by_wid.contains_key(&w) || l.others.contains(&w));
+            }
             list = Some(l);
         }
         if let (Some(apps), Some(list)) = (&enumerated, &list) {
@@ -2550,6 +2582,33 @@ mod tests {
             );
         }
         st
+    }
+
+    #[test]
+    fn pending_windows_are_ordered_newest_first() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(5);
+        let mut v = [(3u32, t0), (9, t1), (5, t1), (1, t0)];
+        v.sort_by_key(|(w, t)| pending_order(*w, *t));
+        assert_eq!(v.iter().map(|(w, _)| *w).collect::<Vec<_>>(), vec![9, 5, 3, 1]);
+    }
+
+    #[test]
+    fn prune_used_drops_history_of_windows_that_no_longer_exist() {
+        let mut st = state_with(&[(10, 1)]);
+        let now = Instant::now();
+        // 10: tracked by the model. 20: CG-only, still listed. 30: CG-only, gone.
+        st.set_current_at(Some((10, 1)), true, now);
+        st.set_current_at(Some((20, 2)), true, now);
+        st.set_current_at(Some((30, 3)), true, now);
+        st.set_current_at(None, false, now);
+        let seq0 = st.seq;
+        // 40: switched to after the CG list started; the list cannot know it yet.
+        st.set_current_at(Some((40, 4)), true, now);
+        st.prune_used(seq0, |w| w == 20);
+        let mut kept: Vec<u32> = st.used.keys().copied().collect();
+        kept.sort();
+        assert_eq!(kept, vec![10, 20, 40]);
     }
 
     #[test]

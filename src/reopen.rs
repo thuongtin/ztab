@@ -733,10 +733,14 @@ pub fn stop_holder(ipc: &Ipc, pid: i32, graceful: bool, dry_run: bool, log: Log)
         return Stopped::Refused("dry run".into());
     }
     let t = Instant::now();
+    // The process is pinned by its start time: once it exits, its pid may be reused by another
+    // process, which must count as "gone" and never be signalled.
+    let start = proc_info(pid).map(|p| p.start_unix);
+    let this_one = || proc_info(pid).filter(|p| Some(p.start_unix) == start);
     let gone_and_locked = |limit: Duration| -> Option<Stopped> {
         let end = Instant::now() + limit;
         loop {
-            let alive = proc_info(pid).is_some();
+            let alive = this_one().is_some();
             if !alive || Instant::now() >= end {
                 if alive {
                     return None;
@@ -767,7 +771,7 @@ pub fn stop_holder(ipc: &Ipc, pid: i32, graceful: bool, dry_run: bool, log: Log)
         log(&format!("reopen: pid {pid} said it quits but still runs after {} s; stopping it", QUIT_GRACE.as_secs()));
     }
     let check = || -> Result<ProcInfo, String> {
-        let p = proc_info(pid).ok_or_else(|| format!("pid {pid} is gone"))?;
+        let p = this_one().ok_or_else(|| format!("pid {pid} is gone"))?;
         if !stoppable(pid, &p) {
             return Err(format!("pid {pid} is not a ZTab of this user (name {:?}, uid {})", p.name, p.uid));
         }
@@ -779,7 +783,7 @@ pub fn stop_holder(ipc: &Ipc, pid: i32, graceful: bool, dry_run: bool, log: Log)
     for (sig, name, grace) in [(libc::SIGTERM, "SIGTERM", TERM_GRACE), (libc::SIGKILL, "SIGKILL", KILL_GRACE)] {
         match check() {
             Ok(p) => log(&format!("reopen: sending {name} to pid {pid} ({})", p.exe)),
-            Err(e) if proc_info(pid).is_none() => {
+            Err(e) if this_one().is_none() => {
                 if let Some(s) = gone_and_locked(Duration::ZERO) {
                     return with_how(s, format!("pid {pid} exited ({e})"));
                 }
