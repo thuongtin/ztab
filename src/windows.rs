@@ -393,6 +393,13 @@ pub(crate) fn ax_attr_res(el: &AXUIElement, attr: &str) -> Result<CFRetained<CFT
     Ok(unsafe { CFRetained::from_raw(NonNull::new_unchecked(value as *mut CFType)) })
 }
 
+/// Whether AX window elements can be mapped to CGWindowIDs at all (`_AXUIElementGetWindow` is
+/// available). Without it, a focused window that has no id is not evidence of "no focused window".
+#[allow(dead_code)] // used by model.rs
+pub(crate) fn can_map_window_ids() -> bool {
+    hi().get_window.is_some()
+}
+
 /// CGWindowID of an AX window element (`_AXUIElementGetWindow`).
 /// It is a request to the app, bounded by the element's messaging timeout (or the global one,
 /// see `set_global_ax_timeout`).

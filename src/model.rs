@@ -935,6 +935,18 @@ impl Asks {
 
 /// Index of the window the user is in, among z-sorted windows (`z_index` == position).
 ///
+/// What an `AXFocusedWindow` read says: `has_window` an element came back, `id` its window id,
+/// `can_map` ids can be read at all. A focused window whose id cannot be read because the id
+/// function is missing is unknown (`None`), so the model keeps using its CoreGraphics stand-in
+/// rather than concluding the app has no focused window.
+fn focus_reading(has_window: bool, id: Option<u32>, can_map: bool) -> Option<Option<u32>> {
+    match (has_window, id) {
+        (_, Some(wid)) => Some(Some(wid)),
+        (true, None) if !can_map => None,
+        _ => Some(None),
+    }
+}
+
 /// Sort key of a window AX reported that the CG list does not have yet: the newest first, then
 /// by id (window ids grow, so a tie goes to the newer window as well).
 fn pending_order(wid: u32, added_at: Instant) -> (std::cmp::Reverse<Instant>, std::cmp::Reverse<u32>) {
@@ -2269,9 +2281,14 @@ impl AppCtx {
 
     /// `AXFocusedWindow` of the app: Some(Some(wid, el)), Some(None) for "no focused window",
     /// None when the app did not answer.
+    /// The app's focused window: `Some(Some(..))` one, `Some(None)` none, `None` unknown.
     fn read_focus(&self) -> Option<Option<(u32, CFRetained<AXUIElement>)>> {
         match windows::ax_attr_res(&self.app, "AXFocusedWindow") {
-            Ok(v) => Some(v.downcast::<AXUIElement>().ok().and_then(|w| windows::ax_window_id(&w).map(|wid| (wid, w)))),
+            Ok(v) => {
+                let w = v.downcast::<AXUIElement>().ok();
+                let id = w.as_ref().and_then(|w| windows::ax_window_id(w));
+                focus_reading(w.is_some(), id, windows::can_map_window_ids()).map(|f| f.zip(w))
+            }
             Err(AXError::NoValue) | Err(AXError::AttributeUnsupported) => Some(None),
             Err(_) => None,
         }
@@ -2582,6 +2599,14 @@ mod tests {
             );
         }
         st
+    }
+
+    #[test]
+    fn a_focused_window_without_an_id_function_is_unknown() {
+        assert_eq!(focus_reading(true, Some(7), true), Some(Some(7)));
+        assert_eq!(focus_reading(true, None, true), Some(None), "id function present: not a window");
+        assert_eq!(focus_reading(true, None, false), None, "id function missing: unknown");
+        assert_eq!(focus_reading(false, None, false), Some(None), "no element: no focused window");
     }
 
     #[test]
