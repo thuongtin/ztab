@@ -401,7 +401,8 @@ impl Paths {
     /// files this fork does not share (see [`Paths::user`]):
     ///
     /// * its settings file is copied (not moved: an upstream copy may still use it) when this
-    ///   fork has none yet;
+    ///   fork has none yet, without the record of a Screen Recording request (see
+    ///   [`for_this_bundle`]);
     /// * its login agent, when it starts `program` (this binary, installed in place of the
     ///   upstream copy), is replaced by this fork's agent for the same binary: written first,
     ///   then the old file is deleted (the old job stays loaded until logout; unloading it now
@@ -421,9 +422,12 @@ impl Paths {
         let mut m = Migration::default();
         let (old, new) = (&self.legacy_settings_file, &self.settings_file);
         if !exists(new) && exists(old) {
-            let copied = new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(old, new));
+            let copied = std::fs::read_to_string(old).and_then(|text| {
+                new.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+                std::fs::write(new, for_this_bundle(&text))
+            });
             match copied {
-                Ok(_) => m.done.push(format!(
+                Ok(()) => m.done.push(format!(
                     "copied the settings of {LEGACY_LABEL} ({}) to {}",
                     old.display(),
                     new.display()
@@ -537,6 +541,17 @@ fn xml_escape(s: &str) -> String {
 
 fn xml_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+/// The upstream settings `text` as this fork's: without `screen_recording_requested`, which
+/// records a Screen Recording request macOS keeps per bundle id. This fork has not asked under its
+/// own id yet, so its first Grant click asks macOS (which adds it to the list) instead of opening
+/// System Settings on a list without it. Every other line, comments included, stays as it is.
+fn for_this_bundle(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != "screen_recording_requested"))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// The first program of a login agent's `ProgramArguments`.
@@ -1601,13 +1616,18 @@ mod tests {
         assert_eq!(p.migrate(&prog), Migration::default());
         // The upstream settings are copied, the upstream agent for this binary is replaced.
         std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
-        std::fs::write(&p.legacy_settings_file, "show_delay_ms = 250\n").unwrap();
+        let upstream = "show_delay_ms = 250\nskip_screen_recording = true\n  screen_recording_requested = true\n";
+        std::fs::write(&p.legacy_settings_file, upstream).unwrap();
         std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
         let legacy = agent_plist(&prog).replace(AGENT_LABEL, LEGACY_LABEL);
         std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
         let m = p.migrate(&prog);
         assert_eq!((m.done.len(), m.errors.len()), (3, 0), "{m:?}");
-        assert_eq!(p.load().0.show_delay_ms, 250);
+        let (taken, notes, _) = p.load();
+        assert_eq!((taken.show_delay_ms, taken.skip_screen_recording), (250, true), "{notes:?}");
+        // macOS keeps the Screen Recording request per bundle id: this one has not asked yet.
+        assert!(!taken.screen_recording_requested, "{m:?}");
+        assert_eq!(std::fs::read_to_string(&p.legacy_settings_file).unwrap(), upstream);
         assert!(p.legacy_settings_file.exists(), "copied, not moved");
         assert!(!p.legacy_agent_plist.exists());
         assert!(p.login_enabled());

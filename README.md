@@ -425,7 +425,9 @@ asks for Accessibility and Screen Recording again once, for the new id. At every
 the isolated test mode) it takes over what the upstream copy left, before the settings are read:
 
 - the upstream settings file (`~/Library/Application Support/ZTab/settings.conf`) is **copied**
-  (not moved: an upstream copy may still use it) when this fork has no settings file yet;
+  (not moved: an upstream copy may still use it) when this fork has no settings file yet, all but
+  its `screen_recording_requested` line: macOS records that request per bundle id, so the first
+  *Grant* click for Screen Recording asks macOS again, which lists this fork in System Settings;
 - the upstream login agent (`~/Library/LaunchAgents/dev.ztab.app.plist`), when it starts this very
   binary (this fork installed over the upstream `/Applications/ZTab.app`), is replaced: this
   fork's agent for the same binary is written first, then the old file is deleted. The old job
