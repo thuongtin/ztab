@@ -66,4 +66,11 @@ Recurring problems and the fix that was confirmed for them go here.
   and turn on Remote Login (SSH), or use another disposable Mac.
 - GitHub-hosted `macos-15` (arm64) jobs can stay queued and then fail with "The job was not
   acquired by Runner of type hosted even after multiple attempts" (a capacity notice comes with
-  it). That is not a test failure: re-run the job (`gh run rerun <id>`).
+  it). That is not a test failure: re-run the job (`gh run rerun <id>`). On 2026-12-09 it
+  happened three times in a row on one PR within an hour while another PR's job got a runner, and
+  githubstatus.com showed Actions as operational: keep re-running, it is capacity, not the label.
+- Tests run in parallel threads of one process, so a file descriptor number is reused as soon as
+  one test closes it. A test that checks "closed" with `fcntl(fd, F_GETFD) == -1` fails at random
+  when another test opens a file in between. Check the object
+  instead: `sysstate`'s kqueue test registers its own `EVFILT_USER` event and expects triggering it
+  to fail after the drop.

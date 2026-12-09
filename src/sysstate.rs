@@ -1022,15 +1022,30 @@ mod tests {
 
     #[test]
     fn the_watch_queue_is_closed_with_its_last_reference() {
+        // Tests run in parallel and the descriptor number is reused as soon as it is closed, so
+        // ask for this queue's own user event, not just whether the number is open.
+        const MARK: usize = 0x5A7AB;
+        let user_event = |kq: i32, flags: u16, fflags: u32| {
+            let change = libc::kevent {
+                ident: MARK,
+                filter: libc::EVFILT_USER,
+                flags,
+                fflags,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            // SAFETY: one valid change, no event list.
+            unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
+        };
         let w = Arc::new(Watch::new().expect("kqueue"));
         let kq = w.kq;
+        assert_eq!(user_event(kq, libc::EV_ADD | libc::EV_CLEAR, 0), 0);
         let held = w.clone();
         drop(w);
-        // SAFETY: querying descriptor flags has no side effects.
-        assert!(unsafe { libc::fcntl(kq, libc::F_GETFD) } >= 0, "still referenced: open");
+        assert_eq!(user_event(kq, 0, libc::NOTE_TRIGGER), 0, "still referenced: open");
         drop(held);
-        // SAFETY: as above; EBADF is the expected answer.
-        assert_eq!(unsafe { libc::fcntl(kq, libc::F_GETFD) }, -1, "last reference gone: closed");
+        // Closed: EBADF, or ENOENT / EBADF from whatever reused the number (it has no such event).
+        assert_eq!(user_event(kq, 0, libc::NOTE_TRIGGER), -1, "last reference gone: closed");
     }
 
     #[test]
