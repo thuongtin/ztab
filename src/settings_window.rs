@@ -1,5 +1,5 @@
-//! The Settings window (main thread only): show delay slider, start-at-login checkbox, the two
-//! shortcut recorders and "Restore defaults". It only reports what the user did
+//! The Settings window (main thread only): show delay slider, the switcher's display and
+//! appearance, start-at-login checkbox, the two shortcut recorders and "Restore defaults". It only reports what the user did
 //! ([`SettingsEvent`]) and shows what it is told; `bin/ztab/settings_ctl.rs` applies, validates and saves.
 //!
 //! A recorder is a push button: clicking it starts capturing (title "Type shortcut…"), the next
@@ -8,8 +8,8 @@
 //! let every key through, so the keys reach this window.
 //!
 //! Every control has an accessibility identifier (`ztab.delay`, `ztab.delay.value`,
-//! `ztab.login`, `ztab.hotkey.all`, `ztab.hotkey.same`, `ztab.restore`, `ztab.message`) for the
-//! end-to-end test.
+//! `ztab.screen`, `ztab.appearance`, `ztab.login`, `ztab.hotkey.all`, `ztab.hotkey.same`,
+//! `ztab.restore`, `ztab.message`) for the end-to-end test.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,24 +19,28 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSBackingStoreType, NSBezelStyle, NSButton, NSColor, NSControl,
-    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSResponder, NSScreen,
-    NSSlider, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSPopUpButton, NSResponder,
+    NSScreen, NSSlider, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 
 use crate::hotkey::{Binding, Mods, Which, keycode};
-use crate::settings::{MAX_SHOW_DELAY_MS, Settings};
+use crate::settings::{MAX_SHOW_DELAY_MS, PanelLook, PanelScreen, Settings};
 
 pub const WINDOW_TITLE: &str = "ZTab Settings";
 const RECORDING_TITLE: &str = "Type shortcut…";
 const W: f64 = 500.0;
-const H: f64 = 388.0;
+const H: f64 = 460.0;
 
 /// What the user did in the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingsEvent {
     /// The slider moved (ms, rounded to 10).
     Delay(u64),
+    /// A display was chosen for the switcher.
+    Screen(PanelScreen),
+    /// An appearance was chosen for the switcher.
+    Look(PanelLook),
     /// The checkbox was clicked (the new state).
     Login(bool),
     /// A recorder captured a key with these modifiers.
@@ -106,6 +110,22 @@ define_class!(
             let Some(slider) = sender.and_then(|s| s.downcast_ref::<NSSlider>()) else { return };
             let ms = round_delay(slider.doubleValue());
             self.emit(SettingsEvent::Delay(ms));
+        }
+
+        #[unsafe(method(screenChosen:))]
+        fn screen_chosen(&self, sender: Option<&AnyObject>) {
+            let Some(p) = sender.and_then(|s| s.downcast_ref::<NSPopUpButton>()) else { return };
+            if let Some(&v) = usize::try_from(p.indexOfSelectedItem()).ok().and_then(|i| PanelScreen::ALL.get(i)) {
+                self.emit(SettingsEvent::Screen(v));
+            }
+        }
+
+        #[unsafe(method(lookChosen:))]
+        fn look_chosen(&self, sender: Option<&AnyObject>) {
+            let Some(p) = sender.and_then(|s| s.downcast_ref::<NSPopUpButton>()) else { return };
+            if let Some(&v) = usize::try_from(p.indexOfSelectedItem()).ok().and_then(|i| PanelLook::ALL.get(i)) {
+                self.emit(SettingsEvent::Look(v));
+            }
         }
 
         #[unsafe(method(loginToggled:))]
@@ -311,6 +331,8 @@ pub struct SettingsWindow {
     _target: Retained<SettingsTarget>,
     slider: Retained<NSSlider>,
     delay_value: Retained<NSTextField>,
+    screen: Retained<NSPopUpButton>,
+    look: Retained<NSPopUpButton>,
     login: Retained<NSButton>,
     rec_all: Retained<Recorder>,
     rec_same: Retained<Recorder>,
@@ -333,6 +355,25 @@ fn label(mtm: MainThreadMarker, text: &str, size: f64, secondary: bool) -> Retai
 
 fn set_id(v: &NSView, id: &str) {
     v.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
+}
+
+/// A pop-up menu of `titles` that sends `action` to `target`.
+fn popup(
+    mtm: MainThreadMarker,
+    titles: &[&str],
+    target: &AnyObject,
+    action: objc2::runtime::Sel,
+) -> Retained<NSPopUpButton> {
+    let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(0.0, 0.0, 240.0, 26.0), false);
+    for t in titles {
+        p.addItemWithTitle(&NSString::from_str(t));
+    }
+    // SAFETY: the target is kept by the window's owner for the window's lifetime.
+    unsafe {
+        p.setTarget(Some(target));
+        p.setAction(Some(action));
+    }
+    p
 }
 
 impl SettingsWindow {
@@ -393,6 +434,20 @@ impl SettingsWindow {
         );
         add(&delay_note, x0, 52.0, W - 2.0 * x0, 30.0);
 
+        // The switcher's display and appearance.
+        let screen_title = label(mtm, "Show the switcher on", 13.0, false);
+        add(&screen_title, x0, 98.0, 200.0, 20.0);
+        let titles: Vec<&str> = PanelScreen::ALL.iter().map(|p| p.label()).collect();
+        let screen = popup(mtm, &titles, target_obj, sel!(screenChosen:));
+        set_id(&screen, "ztab.screen");
+        add(&screen, W - x0 - 240.0, 94.0, 240.0, 26.0);
+        let look_title = label(mtm, "Switcher appearance", 13.0, false);
+        add(&look_title, x0, 134.0, 200.0, 20.0);
+        let titles: Vec<&str> = PanelLook::ALL.iter().map(|p| p.label()).collect();
+        let look = popup(mtm, &titles, target_obj, sel!(lookChosen:));
+        set_id(&look, "ztab.appearance");
+        add(&look, W - x0 - 240.0, 130.0, 240.0, 26.0);
+
         // Start at login.
         // SAFETY: as above.
         let login = unsafe {
@@ -405,19 +460,19 @@ impl SettingsWindow {
         };
         set_id(&login, "ztab.login");
         login.setEnabled(false);
-        add(&login, x0, 96.0, 300.0, 20.0);
+        add(&login, x0, 168.0, 300.0, 20.0);
 
         // Shortcuts.
         let all_title = label(mtm, "Switch between all windows", 13.0, false);
-        add(&all_title, x0, 140.0, 290.0, 20.0);
+        add(&all_title, x0, 212.0, 290.0, 20.0);
         let rec_all = Recorder::new(mtm, Which::All, rect(0.0, 0.0, 150.0, 30.0), on_event.clone());
         set_id(&rec_all, "ztab.hotkey.all");
-        add(&rec_all, W - x0 - 150.0, 135.0, 150.0, 30.0);
+        add(&rec_all, W - x0 - 150.0, 207.0, 150.0, 30.0);
         let same_title = label(mtm, "Switch between windows of the current app", 13.0, false);
-        add(&same_title, x0, 180.0, 290.0, 20.0);
+        add(&same_title, x0, 252.0, 290.0, 20.0);
         let rec_same = Recorder::new(mtm, Which::SameApp, rect(0.0, 0.0, 150.0, 30.0), on_event.clone());
         set_id(&rec_same, "ztab.hotkey.same");
-        add(&rec_same, W - x0 - 150.0, 175.0, 150.0, 30.0);
+        add(&rec_same, W - x0 - 150.0, 247.0, 150.0, 30.0);
         let hk_note = label(
             mtm,
             "Click a shortcut, then press the new one: hold ⌥, ⌘ or ⌃ and press a key. Releasing that \
@@ -425,12 +480,12 @@ impl SettingsWindow {
             11.0,
             true,
         );
-        add(&hk_note, x0, 214.0, W - 2.0 * x0, 44.0);
+        add(&hk_note, x0, 286.0, W - 2.0 * x0, 44.0);
 
         let message = label(mtm, "", 12.0, false);
         set_id(&message, "ztab.message");
         // Up to four lines: the health status of a launch by hand says what it fixed.
-        add(&message, x0, 262.0, W - 2.0 * x0, 64.0);
+        add(&message, x0, 334.0, W - 2.0 * x0, 64.0);
 
         // SAFETY: as above.
         let restore = unsafe {
@@ -442,13 +497,15 @@ impl SettingsWindow {
             )
         };
         set_id(&restore, "ztab.restore");
-        add(&restore, x0 - 6.0, 338.0, 160.0, 30.0);
+        add(&restore, x0 - 6.0, 410.0, 160.0, 30.0);
 
         SettingsWindow {
             window,
             _target: target,
             slider,
             delay_value,
+            screen,
+            look,
             login,
             rec_all,
             rec_same,
@@ -500,6 +557,9 @@ impl SettingsWindow {
     pub fn set_values(&self, s: &Settings) {
         self.slider.setDoubleValue(s.show_delay_ms as f64);
         self.set_delay_label(s.show_delay_ms);
+        let at = |i: Option<usize>| i.map_or(-1, |i| i as isize);
+        self.screen.selectItemAtIndex(at(PanelScreen::ALL.iter().position(|&p| p == s.panel_screen)));
+        self.look.selectItemAtIndex(at(PanelLook::ALL.iter().position(|&p| p == s.panel_look)));
         self.rec_all.set_binding(s.hotkeys.all);
         self.rec_same.set_binding(s.hotkeys.same_app);
     }

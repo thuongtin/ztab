@@ -17,6 +17,12 @@ fn filter_snapshot(snap: Snapshot, keep: impl Fn(&WinInfo) -> bool) -> (Vec<WinI
     (out, current, mru)
 }
 
+/// Center of a window's CG bounds (x, y, w, h): the point whose display shows the panel when it
+/// follows the active window.
+fn window_center(b: (f64, f64, f64, f64)) -> (f64, f64) {
+    (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+}
+
 /// Which window a session preselects, stepping through the switcher's own order (windows grouped
 /// by app: the current app's windows first, most recent first with its minimized ones last, then
 /// the other apps by their first window, i.e. their most recent open window; see
@@ -157,6 +163,10 @@ impl State {
 
         let snap = model.snapshot();
         let t_list = ms_since(t0);
+        let anchor = match self.settings.borrow().panel_screen {
+            PanelScreen::Pointer => None,
+            PanelScreen::ActiveWindow => snap.current.map(|c| window_center(snap.windows[c].bounds)),
+        };
         let active_pid = snap.active_pid.or_else(|| snap.current.map(|c| snap.windows[c].pid));
         let (list, current, mru) = if same_app {
             filter_snapshot(snap, |w| Some(w.pid) == active_pid)
@@ -186,7 +196,8 @@ impl State {
         // must not compete with captures. `show_now` captures what is stale. The tile labels are
         // rendered off the main thread during the show delay (only those not cached).
         let t_labels = Instant::now();
-        let labels = self.switcher.prefetch_labels(&tiles);
+        let screen = self.switcher.screen_for(anchor);
+        let labels = self.switcher.prefetch_labels(&tiles, screen.as_deref());
         let labels_ms = ms_since(t_labels);
         let mru_wids: Vec<String> = mru.iter().map(|&i| list[i].wid.to_string()).collect();
         let order_wids: Vec<String> = list.iter().map(|w| w.wid.to_string()).collect();
@@ -204,6 +215,7 @@ impl State {
         ));
         *self.wins.borrow_mut() = list;
         *self.pending_tiles.borrow_mut() = Some(tiles);
+        self.panel_anchor.set(anchor);
         *self.icon_missing.borrow_mut() = missing;
         self.closed.borrow_mut().clear();
         self.selected.set(sel);
@@ -271,7 +283,8 @@ impl State {
         let Some(tiles) = self.pending_tiles.borrow_mut().take() else { return };
         let has_thumb: Vec<bool> = tiles.iter().map(|t| t.thumbnail.is_some()).collect();
         let t_show = Instant::now();
-        self.switcher.show(tiles, self.selected.get());
+        let screen = self.switcher.screen_for(self.panel_anchor.get());
+        self.switcher.show_on(tiles, self.selected.get(), screen.as_deref());
         let show_ms = ms_since(t_show);
         self.capture_for_panel();
         // Panel frame in CG (top-left origin) coordinates, for diagnostics / e2e tests.
@@ -287,6 +300,8 @@ impl State {
                 .iter()
                 .zip(wins.iter())
                 .zip(has_thumb.iter())
+                // Tiles scrolled out of view have an empty rect: no point on screen to report.
+                .filter(|((r, _), _)| r.w > 0.0)
                 .map(|((r, w), t)| format!("{}:{:.0},{:.0}:{}", w.wid, px + r.cx(), py + r.cy(), u8::from(*t)))
                 .collect()
         };
@@ -651,6 +666,13 @@ mod tests {
             z_index: 0,
             ax: None,
         }
+    }
+
+    #[test]
+    fn the_active_window_anchor_is_its_center() {
+        assert_eq!(window_center((0.0, 0.0, 100.0, 50.0)), (50.0, 25.0));
+        // A window on a display left of and above the primary one (negative CG coordinates).
+        assert_eq!(window_center((-1920.0, -400.0, 800.0, 600.0)), (-1520.0, -100.0));
     }
 
     #[test]
