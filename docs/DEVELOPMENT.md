@@ -26,5 +26,5 @@ Recurring problems and the fix that was confirmed for them go here.
 - `sysstate::tests::run_loop_mode_catches_each_stall_and_sleeps_while_idle` measures real
   wall-clock stalls. On a GitHub-hosted macOS runner it failed with a 93 ms "stall" while the run
   loop was idle (the VM was preempted), not because of a bug. CI runs it as a non-gating step;
-  run `cargo test --bin ztab run_loop_mode` locally on an idle machine before changing
+  run `cargo test --lib run_loop_mode` locally on an idle machine before changing
   `sysstate.rs`.
