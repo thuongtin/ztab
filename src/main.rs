@@ -294,6 +294,9 @@ struct State {
     pending_tiles: RefCell<Option<Vec<Tile>>>,
     /// Tile indices whose app icon was not loaded yet when the session opened.
     icon_missing: RefCell<HashSet<usize>>,
+    /// Tile indices whose window was closed during the session: faded, skipped by Tab, never
+    /// switched to.
+    closed: RefCell<HashSet<usize>>,
     selected: Cell<usize>,
     /// MRU order of `wins` (indices), for the capture order when the panel appears.
     mru_order: RefCell<Vec<usize>>,
@@ -314,6 +317,8 @@ struct State {
     hk_installing: Cell<bool>,
     /// Tap events handled here so far (compared with the tap's count by the watchdog).
     hk_handled: Cell<u64>,
+    /// Tap-thread panics already logged (`HotkeyHandle::panics`).
+    hk_panics_seen: Cell<u32>,
     /// Tap session number of the current switcher session.
     tap_session: Cell<u64>,
     menu: RefCell<Option<MenuParts>>,
@@ -505,6 +510,22 @@ fn initial_selection(current: Option<usize>, n: usize, reverse: bool) -> Option<
     })
 }
 
+/// Tab / Shift+Tab: the tile `delta` steps from `cur` among `n` (wrapping), skipping tiles
+/// whose window was closed. When every other tile is closed, the selection stays.
+fn step_index(cur: usize, delta: isize, n: usize, closed: impl Fn(usize) -> bool) -> usize {
+    if n == 0 {
+        return cur;
+    }
+    let mut i = cur;
+    for _ in 0..n {
+        i = (i as isize + delta).rem_euclid(n as isize) as usize;
+        if !closed(i) {
+            return i;
+        }
+    }
+    cur
+}
+
 impl State {
     fn model(&self) -> Option<Rc<WindowModel>> {
         self.model.borrow().clone()
@@ -657,6 +678,7 @@ impl State {
         *self.wins.borrow_mut() = list;
         *self.pending_tiles.borrow_mut() = Some(tiles);
         *self.icon_missing.borrow_mut() = missing;
+        self.closed.borrow_mut().clear();
         self.selected.set(sel);
         self.active.set(true);
         self.schedule_timers();
@@ -851,6 +873,7 @@ impl State {
             thumb_cg,
             aspect: if bh > 0.0 { bw / bh } else { 1.6 },
             minimized: w.minimized,
+            closed: false,
             group,
         }
     }
@@ -887,14 +910,14 @@ impl State {
     }
 
     fn step(&self, delta: isize) {
-        let n = self.wins.borrow().len() as isize;
+        let n = self.wins.borrow().len();
         if n == 0 {
             return;
         }
         // Repeated Tab presses reveal the panel right away.
         self.show_now();
-        let cur = self.selected.get() as isize;
-        self.select((cur + delta).rem_euclid(n) as usize);
+        let next = step_index(self.selected.get(), delta, n, |i| self.closed.borrow().contains(&i));
+        self.select(next);
     }
 
     fn vertical(&self, down: bool) {
@@ -914,6 +937,7 @@ impl State {
         self.thumbs.cancel_generation(ended);
         self.pending_tiles.borrow_mut().take();
         self.icon_missing.borrow_mut().clear();
+        self.closed.borrow_mut().clear();
         // A panel still in its launch warm-up (transparent) is ordered out by `end_warm_up`.
         if self.switcher.is_visible() {
             let t = Instant::now();
@@ -961,6 +985,14 @@ impl State {
             return;
         }
         let idx = self.selected.get();
+        if self.closed.borrow().contains(&idx) {
+            // Its window is gone: switching to it would fail and record a dead window as the
+            // current one. Close the switcher without switching.
+            let wid = self.wins.borrow().get(idx).map(|w| w.wid);
+            log(&format!("commit: the selected window was closed (wid={wid:?}); nothing to switch to"));
+            self.end_session();
+            return;
+        }
         let w = self.wins.borrow().get(idx).cloned();
         if let Some(w) = &w {
             // The switch goes first: nothing below is needed for it, and hiding the panel is a
@@ -1011,7 +1043,8 @@ impl State {
     }
 
     fn on_click(&self, idx: usize) {
-        if !self.active.get() {
+        if !self.active.get() || self.closed.borrow().contains(&idx) {
+            // A closed window's tile does nothing: the switcher stays up for another pick.
             return;
         }
         self.selected.set(idx);
@@ -1024,6 +1057,25 @@ impl State {
         if self.active.get() {
             self.select(idx);
         }
+    }
+
+    /// Window `wid` was destroyed: if the open switcher shows it, fade its tile in place.
+    fn mark_closed(&self, wid: u32) {
+        if !self.active.get() {
+            return;
+        }
+        let Some(idx) = self.wins.borrow().iter().position(|w| w.wid == wid) else { return };
+        if !self.closed.borrow_mut().insert(idx) {
+            return;
+        }
+        log(&format!("model: wid={wid} closed while the switcher is up (tile {idx})"));
+        if let Some(tiles) = self.pending_tiles.borrow_mut().as_mut() {
+            if let Some(t) = tiles.get_mut(idx) {
+                t.closed = true;
+            }
+            return;
+        }
+        self.switcher.set_closed(idx);
     }
 
     fn on_model_event(&self, e: ModelEvent) {
@@ -1043,7 +1095,10 @@ impl State {
                 });
             }
             ModelEvent::Minimized { wid } => log(&format!("model: minimized wid={wid}")),
-            ModelEvent::Destroyed { wid } => self.thumbs.forget(wid),
+            ModelEvent::Destroyed { wid } => {
+                self.thumbs.forget(wid);
+                self.mark_closed(wid);
+            }
             ModelEvent::AppLaunched { pid } => self.icons.prefetch([pid]),
             ModelEvent::AppTerminated { pid } => self.icons.forget(pid),
         }
@@ -1325,6 +1380,10 @@ impl State {
         self.ensure_model(false);
         if let Some(h) = self.hk_handle.get() {
             h.reenable();
+            let panics = h.panics();
+            if panics != self.hk_panics_seen.replace(panics) {
+                log(&format!("event tap: {panics} panic(s) caught so far; each passed its key and closed the session"));
+            }
             // The tap closed the session without an event for it (no known path does): end it,
             // but only once every event the tap emitted has been handled here, so a Commit still
             // queued behind a busy main thread is never pre-empted.
@@ -3314,6 +3373,7 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
         usable_logged: Cell::new(false),
         wins: RefCell::new(Vec::new()),
         pending_tiles: RefCell::new(None),
+        closed: RefCell::new(HashSet::new()),
         icon_missing: RefCell::new(HashSet::new()),
         selected: Cell::new(0),
         generation: Cell::new(0),
@@ -3324,6 +3384,7 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
         hk_handle: Cell::new(None),
         hk_installing: Cell::new(false),
         hk_handled: Cell::new(0),
+        hk_panics_seen: Cell::new(0),
         tap_session: Cell::new(0),
         menu: RefCell::new(None),
         install_failed_logged: Cell::new(false),
@@ -4419,6 +4480,19 @@ mod tests {
         let (w, cur, _) =
             if same_app { filter_snapshot(snap, |w| Some(w.pid) == active) } else { filter_snapshot(snap, |_| true) };
         initial_selection(cur, w.len(), reverse).map(|i| w[i].wid)
+    }
+
+    #[test]
+    fn stepping_skips_closed_tiles_and_wraps() {
+        let closed = |set: &'static [usize]| move |i: usize| set.contains(&i);
+        assert_eq!(step_index(0, 1, 4, closed(&[])), 1);
+        assert_eq!(step_index(0, 1, 4, closed(&[1, 2])), 3);
+        assert_eq!(step_index(3, 1, 4, closed(&[0])), 1, "wraps past a closed first tile");
+        assert_eq!(step_index(1, -1, 4, closed(&[0, 3])), 2, "Shift+Tab wraps backwards");
+        assert_eq!(step_index(2, 1, 4, closed(&[0, 1, 3])), 2, "nothing else open: stays");
+        assert_eq!(step_index(2, 1, 4, closed(&[0, 1, 2, 3])), 2, "everything closed: stays");
+        assert_eq!(step_index(0, 1, 1, closed(&[])), 0);
+        assert_eq!(step_index(0, 1, 0, closed(&[])), 0);
     }
 
     fn minimized(mut w: WinInfo) -> WinInfo {

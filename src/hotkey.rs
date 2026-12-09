@@ -33,6 +33,7 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
+use std::panic::AssertUnwindSafe;
 use std::ptr::{self, NonNull};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -593,14 +594,14 @@ impl TapState {
     }
 
     fn mark_down(&self, code: u16) {
-        if code < 128 {
+        if code < TRACKED_KEYCODES {
             self.swallowed_downs[usize::from(code / 64)].fetch_or(1u64 << (code % 64), Ordering::SeqCst);
         }
     }
 
     /// Returns whether the bit was set, clearing it.
     fn take_down(&self, code: u16) -> bool {
-        if code >= 128 {
+        if code >= TRACKED_KEYCODES {
             return false;
         }
         let bit = 1u64 << (code % 64);
@@ -609,6 +610,9 @@ impl TapState {
 }
 
 const PASS: Decision = Decision { swallow: false, emit: None };
+
+/// Keycodes below this have a bit in `TapState::swallowed_downs`.
+const TRACKED_KEYCODES: u16 = 128;
 
 /// Pure decision logic for one keyboard event. Updates `state` (open flag and session, the
 /// session's hold modifier, swallowed-keyDown set).
@@ -628,8 +632,12 @@ pub fn decide(state: &TapState, kind: KeyKind, code: u16, mods: Mods, autorepeat
             }
         }
         KeyKind::Up => {
+            // Every keyDown seen while open is marked, so a keyUp swallows only when its keyDown
+            // was swallowed. A key already down when the switcher opened reached the app on its
+            // way down, so its keyUp must reach it too (or the app sees it stuck). Keycodes past
+            // the tracked range cannot be matched: those keep the old "swallow while open".
             let was_swallowed = state.take_down(code);
-            Decision { swallow: was_swallowed || open, emit: None }
+            Decision { swallow: was_swallowed || (open && code >= TRACKED_KEYCODES), emit: None }
         }
         KeyKind::Down if !open => {
             if state.is_recording() {
@@ -719,6 +727,8 @@ struct Shared {
     handler: Handler,
     /// Number of kCGEventTapDisabledByTimeout / ByUserInput notifications received.
     disabled_count: AtomicU32,
+    /// Panics caught on the tap's thread (each one passed its event and closed the session).
+    panics: AtomicU32,
     /// Disabled on purpose via `Hotkey::set_enabled(false)`: don't auto re-enable.
     paused: AtomicBool,
     /// Events handed to the handler so far.
@@ -754,13 +764,30 @@ impl Shared {
         }
         let rl = self.run_loop.lock().unwrap_or_else(|e| e.into_inner());
         let Some(rl) = rl.as_ref() else { return };
-        let block = RcBlock::new(move || self.reenable_here());
+        let block = RcBlock::new(move || {
+            // Runs from CFRunLoop: a panic must not unwind into it.
+            if std::panic::catch_unwind(AssertUnwindSafe(|| self.reenable_here())).is_err() {
+                self.recover_from_panic();
+            }
+        });
         // SAFETY: kCFRunLoopCommonModes is a valid static; the block captures a 'static reference.
         unsafe {
             let mode = kCFRunLoopCommonModes.map(|m| &**m);
             rl.0.perform_block(mode, Some(&block));
         }
         rl.0.wake_up();
+    }
+
+    /// After a panic on the tap's thread: close any session (so nothing more is swallowed) and
+    /// let the handler end it. Never panics itself.
+    fn recover_from_panic(&self) {
+        self.panics.fetch_add(1, Ordering::SeqCst);
+        let was_open = self.state.is_open();
+        self.state.set_open(false);
+        self.state.clear_swallowed();
+        if was_open {
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.emit(HotkeyEvent::Cancel)));
+        }
     }
 
     fn reenable_here(&self) {
@@ -807,7 +834,20 @@ unsafe extern "C-unwind" fn tap_callback(
     // SAFETY: user_info is the leaked `&'static Shared` passed to CGEventTapCreate.
     let shared: &'static Shared = unsafe { &*(user_info as *const Shared) };
     let pass = event.as_ptr();
+    // A panic must never unwind into CoreGraphics (undefined behavior, and the tap would hold
+    // every keyboard event of the session). Fail open: pass the event and close the session.
+    match std::panic::catch_unwind(AssertUnwindSafe(|| tap_event(shared, ty, event))) {
+        Ok(p) => p,
+        Err(_) => {
+            shared.recover_from_panic();
+            pass
+        }
+    }
+}
 
+/// Body of `tap_callback`: what to return for one event (the event itself or null to swallow).
+fn tap_event(shared: &'static Shared, ty: CGEventType, event: NonNull<CGEvent>) -> *mut CGEvent {
+    let pass = event.as_ptr();
     if ty == CGEventType::TapDisabledByTimeout || ty == CGEventType::TapDisabledByUserInput {
         shared.disabled_count.fetch_add(1, Ordering::SeqCst);
         // keyUps may have passed while disabled; don't swallow an unrelated later keyUp.
@@ -869,6 +909,10 @@ impl HotkeyHandle {
     pub fn reenable(&self) {
         self.shared.reenable();
     }
+    /// Panics caught on the tap's thread so far.
+    pub fn panics(&self) -> u32 {
+        self.shared.panics.load(Ordering::SeqCst)
+    }
     /// Events handed to the handler so far.
     pub fn emitted(&self) -> u64 {
         self.shared.emitted.load(Ordering::SeqCst)
@@ -903,8 +947,11 @@ impl HotkeyHandle {
             let rl = shared.run_loop.lock().unwrap_or_else(|e| e.into_inner());
             let rl = rl.as_ref()?;
             let block = RcBlock::new(move || {
-                let enabled = shared.tap().is_some_and(CGEvent::tap_is_enabled);
-                let _ = tx.try_send(enabled);
+                // Runs from CFRunLoop: a panic must not unwind into it (the probe then times out).
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    let enabled = shared.tap().is_some_and(CGEvent::tap_is_enabled);
+                    let _ = tx.try_send(enabled);
+                }));
             });
             // SAFETY: kCFRunLoopCommonModes is a valid static; the block captures a 'static
             // reference and a channel sender.
@@ -977,6 +1024,7 @@ impl Hotkey {
             tap: AtomicPtr::new(ptr::null_mut()),
             handler,
             disabled_count: AtomicU32::new(0),
+            panics: AtomicU32::new(0),
             paused: AtomicBool::new(false),
             emitted: AtomicU64::new(0),
             run_loop: Mutex::new(None),
@@ -1395,11 +1443,187 @@ mod tests {
     }
 
     #[test]
+    fn keyup_of_a_key_held_before_opening_reaches_the_app() {
+        let s = TapState::default();
+        // 'a' goes down while closed: the app sees it, so it must see its keyUp.
+        assert_eq!(decide(&s, KD, 0x00, NONE, false), d(false, None));
+        assert_eq!(decide(&s, KD, keycode::TAB, OPT, false), d(true, Some(Open { reverse: false })));
+        assert_eq!(decide(&s, KU, 0x00, OPT, false), d(false, None), "keyUp of a key the app saw go down");
+        // A key pressed during the session is swallowed both ways.
+        assert_eq!(decide(&s, KD, 0x01, OPT, false), d(true, None));
+        assert_eq!(decide(&s, KU, 0x01, OPT, false), d(true, None));
+        // Keycodes past the tracked range cannot be matched: swallowed while open.
+        assert_eq!(decide(&s, KU, TRACKED_KEYCODES, OPT, false), d(true, None));
+        assert!(s.is_open());
+    }
+
+    fn test_shared(handler: Handler) -> &'static Shared {
+        Box::leak(Box::new(Shared {
+            state: TapState::default(),
+            tap: AtomicPtr::new(ptr::null_mut()),
+            handler,
+            disabled_count: AtomicU32::new(0),
+            panics: AtomicU32::new(0),
+            paused: AtomicBool::new(false),
+            emitted: AtomicU64::new(0),
+            run_loop: Mutex::new(None),
+            thread: Mutex::new(None),
+            location: Mutex::new(None),
+        }))
+    }
+
+    fn key_event(code: u16, down: bool, flags: CGEventFlags) -> CFRetained<CGEvent> {
+        let ev = CGEvent::new_keyboard_event(None, code, down).expect("keyboard event");
+        CGEvent::set_flags(Some(&ev), flags);
+        ev
+    }
+
+    #[test]
+    fn a_panicking_handler_passes_the_key_and_closes_the_session() {
+        let calls = Box::leak(Box::new(AtomicU32::new(0)));
+        let shared = test_shared(Box::new(|_ev, _session| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            panic!("handler bug");
+        }));
+        let call = |ty: CGEventType, ev: &CFRetained<CGEvent>| {
+            let p = NonNull::from(&**ev);
+            // SAFETY: a valid keyboard event and a 'static Shared, as CoreGraphics would pass.
+            unsafe { tap_callback(ptr::null_mut(), ty, p, shared as *const Shared as *mut c_void) }
+        };
+        let open = key_event(keycode::TAB, true, CGEventFlags::MaskAlternate);
+        // ⌥Tab would open (and be swallowed); the handler panics on Open, so it passes instead.
+        assert_eq!(call(CGEventType::KeyDown, &open), NonNull::from(&*open).as_ptr());
+        assert_eq!(shared.panics.load(Ordering::SeqCst), 1);
+        assert!(!shared.state.is_open(), "the session is closed");
+        // Open, then the Cancel sent by the recovery (which panicked too, and was caught).
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // Its keyUp is not swallowed either: nothing is left marked.
+        let up = key_event(keycode::TAB, false, CGEventFlags::MaskAlternate);
+        assert_eq!(call(CGEventType::KeyUp, &up), NonNull::from(&*up).as_ptr());
+        // Later keys pass normally.
+        let a = key_event(0x00, true, CGEventFlags::empty());
+        assert_eq!(call(CGEventType::KeyDown, &a), NonNull::from(&*a).as_ptr());
+        assert_eq!(shared.panics.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn missed_option_release_commits_on_next_key() {
         let s = TapState::default();
         decide(&s, KD, keycode::TAB, OPT, false);
         assert_eq!(decide(&s, KD, 0x00, NONE, false), d(true, Some(Commit)));
         assert!(!s.is_open());
         assert_eq!(decide(&s, KU, 0x00, NONE, false), d(true, None));
+    }
+
+    mod decide_props {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::HashSet;
+
+        #[derive(Debug, Clone, Copy)]
+        enum Ev {
+            Key { down: bool, code: u16, mods: Mods, autorepeat: bool },
+            Flags(Mods),
+            TapDisabled,
+        }
+
+        fn mods() -> impl Strategy<Value = Mods> {
+            (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>())
+                .prop_map(|(option, shift, command, control)| Mods { option, shift, command, control })
+        }
+
+        fn code() -> impl Strategy<Value = u16> {
+            prop_oneof![
+                Just(keycode::TAB),
+                Just(keycode::GRAVE),
+                Just(keycode::ESCAPE),
+                Just(keycode::RETURN),
+                Just(keycode::LEFT),
+                Just(keycode::UP),
+                Just(0x00u16),
+                Just(0x01u16),
+                Just(TRACKED_KEYCODES + 2),
+            ]
+        }
+
+        fn event() -> impl Strategy<Value = Ev> {
+            prop_oneof![
+                6 => (any::<bool>(), code(), mods(), prop::bool::weighted(0.1))
+                    .prop_map(|(down, code, mods, autorepeat)| Ev::Key { down, code, mods, autorepeat }),
+                2 => mods().prop_map(Ev::Flags),
+                1 => Just(Ev::TapDisabled),
+            ]
+        }
+
+        proptest! {
+            /// Any hold / Tab / release sequence: the switcher ends closed once every modifier is
+            /// up, no keyUp whose keyDown reached the app is swallowed, and every swallowed keyDown
+            /// has its keyUp swallowed too (unless the tap was disabled in between).
+            #[test]
+            fn sessions_end_closed_and_keyups_follow_their_keydowns(evs in prop::collection::vec(event(), 0..60)) {
+                let s = TapState::default();
+                // Keys the app saw go down (keyUp must reach it) and keys it did not.
+                let (mut passed, mut swallowed): (HashSet<u16>, HashSet<u16>) = Default::default();
+                let mut open_events = 0u32;
+                let mut close_events = 0u32;
+                for ev in evs {
+                    match ev {
+                        Ev::Key { down: true, code, mods, autorepeat } => {
+                            let was_open = s.is_open();
+                            let d = decide(&s, KD, code, mods, autorepeat);
+                            if matches!(d.emit, Some(Open { .. } | OpenSameApp { .. })) {
+                                prop_assert!(!was_open, "Open while already open");
+                                open_events += 1;
+                            }
+                            if matches!(d.emit, Some(Commit | Cancel)) {
+                                close_events += 1;
+                            }
+                            if d.swallow {
+                                passed.remove(&code);
+                                swallowed.insert(code);
+                            } else {
+                                swallowed.remove(&code);
+                                passed.insert(code);
+                            }
+                        }
+                        Ev::Key { down: false, code, mods, autorepeat } => {
+                            let d = decide(&s, KU, code, mods, autorepeat);
+                            prop_assert_eq!(d.emit, None);
+                            // Untracked keycodes (none exist on macOS: kVK_* stop at 0x7E) keep
+                            // "swallow while open".
+                            if passed.remove(&code) && (code < TRACKED_KEYCODES || !s.is_open()) {
+                                prop_assert!(!d.swallow, "keyUp of {code:#x} swallowed but its keyDown reached the app");
+                            }
+                            if swallowed.remove(&code) && code < TRACKED_KEYCODES {
+                                prop_assert!(d.swallow, "keyUp of {code:#x} leaked after its keyDown was swallowed");
+                            }
+                        }
+                        Ev::Flags(m) => {
+                            let d = decide(&s, FC, keycode::OPTION, m, false);
+                            prop_assert!(!d.swallow, "modifier changes always pass");
+                            if d.emit == Some(Commit) {
+                                close_events += 1;
+                            }
+                        }
+                        Ev::TapDisabled => {
+                            // What tap_callback does on kCGEventTapDisabledBy*.
+                            s.clear_swallowed();
+                            swallowed.clear();
+                        }
+                    }
+                }
+                // Every modifier released: the session (if any) ends.
+                let d = decide(&s, FC, keycode::OPTION, NONE, false);
+                if d.emit == Some(Commit) {
+                    close_events += 1;
+                }
+                prop_assert!(!s.is_open(), "still open with every modifier up");
+                prop_assert_eq!(open_events, close_events, "every Open is closed exactly once");
+                // Keys still down that the app saw: their keyUp reaches it.
+                for code in passed {
+                    prop_assert!(!decide(&s, KU, code, NONE, false).swallow, "keyUp of {code:#x} swallowed after close");
+                }
+            }
+        }
     }
 }

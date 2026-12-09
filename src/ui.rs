@@ -63,6 +63,9 @@ pub struct Tile {
     /// Window width / height (sizes the thumbnail area before the image arrives).
     pub aspect: f64,
     pub minimized: bool,
+    /// The window was closed while the switcher is up: drawn faded, never switched to. The tile
+    /// keeps its place so nothing moves under the pointer or the selection.
+    pub closed: bool,
     /// App group index; consecutive tiles share a group.
     pub group: usize,
 }
@@ -533,6 +536,31 @@ fn labels_landed() {
 }
 
 /// The layers of one tile.
+/// Opacity of a closed tile's label.
+const CLOSED_LABEL_ALPHA: f64 = 0.5;
+
+/// Opacity of a tile's thumbnail: faded when minimized, more when closed.
+fn thumb_alpha(tile: &Tile) -> f64 {
+    if tile.closed {
+        0.25
+    } else if tile.minimized {
+        0.45
+    } else {
+        1.0
+    }
+}
+
+/// Opacity of the big app icon of a tile without a thumbnail.
+fn icon_alpha(tile: &Tile) -> f64 {
+    if tile.closed {
+        0.3
+    } else if tile.minimized {
+        0.55
+    } else {
+        1.0
+    }
+}
+
 struct TileLayers {
     /// Fill shown while the tile has no thumbnail, with the big app icon on it.
     placeholder: Retained<CALayer>,
@@ -1045,7 +1073,7 @@ impl SwitcherView {
                     // SAFETY: a CGImage is valid layer contents.
                     unsafe { tl.thumb.setContents(Some(t.as_ref())) };
                     tl.thumb.setBorderColor(Some(&pal.thumb_edge));
-                    tl.thumb.setOpacity(if tile.minimized { 0.45 } else { 1.0 });
+                    tl.thumb.setOpacity(thumb_alpha(tile) as f32);
                     tl.thumb.setHidden(false);
                     tl.placeholder.setHidden(true);
                     tl.icon.setHidden(true);
@@ -1068,7 +1096,7 @@ impl SwitcherView {
                             let t: &CFType = icon;
                             // SAFETY: a CGImage is valid layer contents.
                             unsafe { tl.icon.setContents(Some(t.as_ref())) };
-                            tl.icon.setOpacity(if tile.minimized { 0.55 } else { 1.0 });
+                            tl.icon.setOpacity(icon_alpha(tile) as f32);
                             tl.icon.setHidden(false);
                         }
                         None => {
@@ -1121,6 +1149,7 @@ impl SwitcherView {
                 labels.get(&key);
             }
             tl.label.setFrame(frame(lr));
+            tl.label.setOpacity(if tile.closed { CLOSED_LABEL_ALPHA as f32 } else { 1.0 });
             tl.label.setHidden(false);
         }
         drop(labels);
@@ -1303,7 +1332,7 @@ impl SwitcherView {
             }
 
             let area = thumb_area(r, th);
-            let alpha = if tile.minimized { 0.45 } else { 1.0 };
+            let alpha = thumb_alpha(tile);
             let content = match &tile.thumbnail {
                 // A thumbnail layer shows it (with its badge): nothing to draw here.
                 Some(img) if layers => thumb_rect(area, img, tile.aspect),
@@ -1327,7 +1356,7 @@ impl SwitcherView {
                     if let Some(icon) = &tile.icon {
                         let s = (fr.w.min(fr.h) * 0.56).min(96.0).round();
                         let ir = Rect::new((fr.cx() - s / 2.0).round(), (fr.cy() - s / 2.0).round(), s, s);
-                        draw_image(icon, ir, if tile.minimized { 0.55 } else { 1.0 });
+                        draw_image(icon, ir, icon_alpha(tile));
                     }
                     fr
                 }
@@ -1721,6 +1750,22 @@ impl Switcher {
             t.icon = Some(icon);
             t.icon_cg = icon_cg;
             t.icon_reps = icon_reps;
+            if !self.view.ivars().use_layers.get() {
+                self.view.invalidate_tile(st, idx);
+            }
+        }
+        self.view.sync_tree(Some(idx), None);
+    }
+
+    /// Mark tile `idx` as closed (its window is gone): faded in place, same layout.
+    pub fn set_closed(&self, idx: usize) {
+        {
+            let st = &mut *self.view.ivars().state.borrow_mut();
+            let Some(t) = st.tiles.get_mut(idx) else { return };
+            if t.closed {
+                return;
+            }
+            t.closed = true;
             if !self.view.ivars().use_layers.get() {
                 self.view.invalidate_tile(st, idx);
             }

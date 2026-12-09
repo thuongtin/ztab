@@ -2927,4 +2927,90 @@ mod tests {
         st.set_current(Some((2, 10)), false);
         assert!(!st.events.iter().any(|e| matches!(e, ModelEvent::FocusLeft { .. })));
     }
+
+    mod order_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// (pid, minimized, used seq, minimized-at seq) per window; wid = 100 + position.
+        type Spec = Vec<(i32, bool, Option<u64>, Option<u64>)>;
+
+        fn input() -> impl Strategy<Value = (Spec, Option<usize>)> {
+            prop::collection::vec(
+                (0i32..4, any::<bool>(), prop::option::of(0u64..20), prop::option::of(0u64..20)),
+                0..12,
+            )
+            .prop_flat_map(|spec| {
+                let n = spec.len();
+                let cur = if n == 0 { Just(None).boxed() } else { prop::option::of(0..n).boxed() };
+                (Just(spec), cur)
+            })
+        }
+
+        fn build(spec: &Spec) -> (Vec<WinInfo>, HashMap<u32, u64>, HashMap<u32, u64>) {
+            let mut wins = Vec::new();
+            let (mut used, mut min_at) = (HashMap::new(), HashMap::new());
+            for (z, &(pid, minimized, u, m)) in spec.iter().enumerate() {
+                let wid = 100 + z as u32;
+                wins.push(WinInfo { minimized, ..win(wid, pid, z) });
+                if let Some(u) = u {
+                    used.insert(wid, u);
+                }
+                if let Some(m) = m {
+                    min_at.insert(wid, m);
+                }
+            }
+            (wins, used, min_at)
+        }
+
+        proptest! {
+            #[test]
+            fn order_is_a_grouped_permutation_with_current_first((spec, current) in input()) {
+                let (wins, used, min_at) = build(&spec);
+                let cur_wid = current.map(|c| wins[c].wid);
+                let mut before: Vec<u32> = wins.iter().map(|w| w.wid).collect();
+                let (out, cur, mru) = order_mru(wins, current, &used, &min_at);
+
+                // No window lost or duplicated.
+                let mut after: Vec<u32> = out.iter().map(|w| w.wid).collect();
+                before.sort_unstable();
+                after.sort_unstable();
+                prop_assert_eq!(before, after);
+
+                // The current window is first, and is still the current one.
+                prop_assert_eq!(cur.map(|c| out[c].wid), cur_wid);
+                if cur.is_some() {
+                    prop_assert_eq!(cur, Some(0));
+                }
+
+                // Each app's windows are adjacent.
+                let mut seen = std::collections::HashSet::new();
+                for (i, w) in out.iter().enumerate() {
+                    if i == 0 || out[i - 1].pid != w.pid {
+                        prop_assert!(seen.insert(w.pid), "app {} split: {:?}", w.pid, out.iter().map(|w| w.pid).collect::<Vec<_>>());
+                    }
+                }
+
+                // `mru` is a permutation of the output indices, current first.
+                let mut m = mru.clone();
+                m.sort_unstable();
+                prop_assert_eq!(m, (0..out.len()).collect::<Vec<_>>());
+                if let Some(c) = cur {
+                    prop_assert_eq!(mru[0], c);
+                }
+
+                // Within an app, windows still minimized (not current, not used since) come last.
+                for pair in out.windows(2) {
+                    let demoted = |w: &WinInfo| {
+                        w.minimized
+                            && Some(w.wid) != cur_wid
+                            && !used.get(&w.wid).zip(min_at.get(&w.wid)).is_some_and(|(u, m)| u > m)
+                    };
+                    if pair[0].pid == pair[1].pid {
+                        prop_assert!(!(demoted(&pair[0]) && !demoted(&pair[1])), "open window after a minimized one");
+                    }
+                }
+            }
+        }
+    }
 }
