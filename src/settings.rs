@@ -411,6 +411,13 @@ impl Paths {
     /// Run at launch while holding the instance lock, before the settings are read: a few `stat`s
     /// when there is nothing to do, so the first-launch rule then finds what was taken over.
     pub fn migrate(&self, program: &str) -> Migration {
+        self.migrate_for(program, true)
+    }
+
+    /// [`Paths::migrate`] for a start-at-login choice made now (`ztab --set-login`, before this
+    /// fork's settings file may exist): `login` false retires the upstream agent for this binary
+    /// without writing this fork's, so an explicit off is not undone by the next launch's take-over.
+    pub fn migrate_for(&self, program: &str, login: bool) -> Migration {
         let mut m = Migration::default();
         let (old, new) = (&self.legacy_settings_file, &self.settings_file);
         if !exists(new) && exists(old) {
@@ -440,7 +447,7 @@ impl Paths {
             ));
             return m;
         }
-        if !exists(&self.agent_plist) {
+        if login && !exists(&self.agent_plist) {
             if let Err(e) = self.set_login_file(true, program) {
                 m.errors.push(format!(
                     "could not write {} ({e}): {} kept, so start at login still works",
@@ -982,6 +989,19 @@ pub fn cli_set_login(paths: &Paths, on: bool, program: &str) -> Result<String, S
         }
     };
     let agent = paths.agent_plist.to_string_lossy().into_owned();
+    // Take over from the upstream ZTab first, as a launch would: its settings are copied before
+    // the record below creates this fork's settings file (a launch never copies over an existing
+    // one), and its agent for this binary is replaced (on) or retired (off: a launch would turn
+    // it into this fork's agent and undo the choice).
+    let m = paths.migrate_for(program, on);
+    let took_over = match (m.done.is_empty(), m.errors.is_empty()) {
+        (true, true) => String::new(),
+        _ => format!(
+            "; took over from {LEGACY_LABEL}: {}{}",
+            m.done.join("; "),
+            if m.errors.is_empty() { String::new() } else { format!("; error: {}", m.errors.join("; ")) }
+        ),
+    };
     if !paths.isolated {
         // Unload whatever definition launchd holds (an older `open -g` one, or this one).
         let _ = launchctl(&["bootout", &format!("{domain}/{AGENT_LABEL}")]);
@@ -1004,7 +1024,7 @@ pub fn cli_set_login(paths: &Paths, on: bool, program: &str) -> Result<String, S
         })?;
     }
     Ok(format!(
-        "start at login: {} ({}{}){record}",
+        "start at login: {} ({}{}){record}{took_over}",
         paths.login_state(program).describe(),
         paths.agent_plist.display(),
         if paths.isolated { ", isolated: launchctl not used" } else { "" }
@@ -1617,6 +1637,50 @@ mod tests {
         assert_eq!((m.done.len(), m.errors.len()), (2, 0), "{m:?}");
         assert!(!p.legacy_agent_plist.exists());
         assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_takes_over_the_upstream_files_first() {
+        let dir = tmpdir("cli-migrate");
+        let p = Paths::isolated(&dir);
+        let prog = dir.join("ZTab.app/Contents/MacOS/ztab");
+        std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        let prog = prog.to_string_lossy().into_owned();
+        let legacy = agent_plist(&prog).replace(AGENT_LABEL, LEGACY_LABEL);
+        let upstream = |p: &Paths| {
+            std::fs::create_dir_all(p.legacy_settings_file.parent().unwrap()).unwrap();
+            std::fs::write(&p.legacy_settings_file, "show_delay_ms = 250\n").unwrap();
+            std::fs::create_dir_all(p.legacy_agent_plist.parent().unwrap()).unwrap();
+            std::fs::write(&p.legacy_agent_plist, &legacy).unwrap();
+        };
+        // Off (an installer's --no-login): the upstream settings are kept and the choice recorded
+        // in them; the upstream agent for this binary is retired, not turned into this fork's.
+        upstream(&p);
+        let line = cli_set_login(&p, false, &prog).unwrap();
+        assert!(line.contains("took over from"), "{line}");
+        let s = p.load().0;
+        assert_eq!((s.show_delay_ms, s.login_item_offered), (250, true));
+        assert!(!p.legacy_agent_plist.exists() && !p.login_enabled());
+        // A launch afterwards has nothing left to take over: the choice stays off.
+        assert_eq!(p.migrate(&prog), Migration::default());
+        assert!(!p.login_enabled());
+        // On (--login): the same, with this fork's agent for this binary.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(std::path::Path::new(&prog).parent().unwrap()).unwrap();
+        std::fs::write(&prog, b"x").unwrap();
+        upstream(&p);
+        cli_set_login(&p, true, &prog).unwrap();
+        let s = p.load().0;
+        assert_eq!((s.show_delay_ms, s.login_item_offered), (250, true));
+        assert!(!p.legacy_agent_plist.exists());
+        assert_eq!(p.login_program().as_deref(), Some(prog.as_str()));
+        // An upstream agent for another copy stays, whatever the choice.
+        let other = agent_plist("/elsewhere/ZTab.app/Contents/MacOS/ztab").replace(AGENT_LABEL, LEGACY_LABEL);
+        std::fs::write(&p.legacy_agent_plist, &other).unwrap();
+        cli_set_login(&p, false, &prog).unwrap();
+        assert_eq!(std::fs::read_to_string(&p.legacy_agent_plist).unwrap(), other);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

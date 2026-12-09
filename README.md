@@ -77,7 +77,8 @@ It refuses, before stopping anything, when the user cannot write to `/Applicatio
 It stops a running ZTab (this fork's or the upstream one) and removes a per-user copy in
 `~/Applications/ZTab.app` (bundle id `com.thuongtin.ztab` or the upstream `dev.ztab.app`), so
 there is exactly one ZTab. Without `--login` or `--no-login` it decides nothing about start at
-login: a login item that was on stays on (pointed at the new copy), and otherwise ZTab's first
+login: a login item that was on stays on (pointed at the new copy, also when it was the upstream
+agent for the removed per-user copy), and otherwise ZTab's first
 launch asks in its Set up window (see [Start at login on the first
 launch](#start-at-login-on-the-first-launch)). The login item is per user: other users of the Mac
 open ZTab from Applications once and answer the same question.
@@ -320,7 +321,11 @@ started). The command line also loads or unloads the job:
 ```
 
 `--set-login on|off` also records the choice in the settings (`login_item_offered = true`, which
-also clears `login_item_retry`; see below), so ZTab's first launch never decides again.
+also clears `login_item_retry`; see below), so ZTab's first launch never decides again. It first
+takes over from the upstream ZTab as a launch does (see [Moving from the upstream ZTab](#moving-from-the-upstream-ztab)):
+the upstream settings are copied before the record creates this fork's settings file, and an
+upstream agent for this binary is replaced (`on`) or deleted (`off`, so the next launch does not
+turn it back into a login item).
 
 `--login-status` answers for the binary it is run from: `on` (exit 0) when the agent starts that
 binary, `off` (exit 1), `on, but for another copy of ZTab (<path>)` or `broken: the program it starts

@@ -347,6 +347,15 @@ impl State {
                 if a.record == Some(Record::Retry) {
                     let cur = *st.settings.borrow();
                     *st.settings.borrow_mut() = Settings { login_item_offered: false, login_item_retry: true, ..cur };
+                    // A save queued meanwhile (the Set up window saves as it closes) carried the
+                    // optimistic settled record and ran after the retry was recorded: record it
+                    // again, after any such save (later saves take the repaired copy above).
+                    let paths = st.paths.clone();
+                    st.writer.run(move || match paths.record(Record::Retry) {
+                        Ok(true) => log("login item: the retry record was overwritten by a save: recorded again"),
+                        Ok(false) => {}
+                        Err(e) => log(&format!("login item: could not record the retry again: {e}")),
+                    });
                 }
                 if let Some(w) = st.settings_window() {
                     w.set_login(Some(now.checked()));
