@@ -67,6 +67,8 @@ impl State {
         win.set_message(msg, MsgKind::Info);
         let (note, note_kind) = self.login_note.borrow().setup();
         win.set_login_note(note, note_kind);
+        let asks = self.login_ask.get();
+        win.set_login_question(asks);
         let t2 = Instant::now();
         self.set_own_closed(OwnWin::Setup, false);
         win.show(self.mtm);
@@ -76,7 +78,13 @@ impl State {
             if built { "built" } else { "reused" },
             ms_since(t2),
             win.window().windowNumber(),
-            if note.is_empty() { "" } else { ", with the start-at-login line" }
+            if asks {
+                ", asking Start ZTab when I log in"
+            } else if note.is_empty() {
+                ""
+            } else {
+                ", with the start-at-login line"
+            }
         ));
         self.start_setup_poll();
         self.front_setup_later("shown");
@@ -194,6 +202,10 @@ impl State {
             }
             SetupEvent::Restart => self.restart_for_setup("Restart ZTab clicked"),
             SetupEvent::Key(_) | SetupEvent::Moved => self.update_own_windows(),
+            SetupEvent::LoginBox(on) => log(&format!(
+                "setup window: Start ZTab when I log in {} (answered when the window closes)",
+                if on { "ticked" } else { "unticked" }
+            )),
             SetupEvent::Primary => {
                 let kind = win.primary();
                 log(&format!("setup window: {} clicked", kind.title()));
@@ -212,6 +224,11 @@ impl State {
                     let c = self.setup.borrow();
                     (c.checked.then_some(c.last).flatten(), c.restarting)
                 };
+                // Closing answers the first launch's question, except for a restart: this ZTab is
+                // about to exit, and the restarted one asks again.
+                if !restarting {
+                    self.answer_login("window closed");
+                }
                 if !restarting
                     && setup::skip_on_close(checked.as_ref())
                     && !self.settings.borrow().skip_screen_recording

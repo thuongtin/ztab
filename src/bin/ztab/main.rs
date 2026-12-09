@@ -105,23 +105,18 @@ const SYMBOL_NORMAL: &str = "rectangle.on.rectangle";
 const SYMBOL_SECURE: &str = "lock.rectangle.on.rectangle";
 /// The status menu item that opens the Set up window.
 const SETUP_MENU_TITLE: &str = "Set Up ZTab…";
-/// The Set up window's line, and the Settings window's message, after ZTab turned its login item
-/// on at its first launch, or could not (see `State::first_launch_login`). The Set up line is one
-/// line of the window's width; the Settings message (two lines) adds the error.
-const LOGIN_NOTE_SETUP: &str =
-    "ZTab will also start when you log in. To turn that off: ZTab's menu-bar icon → Settings…";
-const LOGIN_NOTE_SETTINGS: &str = "ZTab turned this on at its first launch. Untick it to stop ZTab starting at login.";
-const LOGIN_NOTE_SETUP_FAILED: &str = "ZTab could not turn on start at login; it tries again at its next launch.";
+/// The Set up window's line after the first launch's "Start ZTab when I log in" was answered yes
+/// and the agent could not be written (see `State::answer_login`). One line of the window's width;
+/// the Settings message adds the error.
+const LOGIN_NOTE_SETUP_FAILED: &str = "ZTab could not turn on start at login; it asks again at its next launch.";
 
-/// What the first-launch rule did with the login item in this run, shown until the user changes
-/// the box (see `State::show_login_note`).
+/// The first launch's start-at-login answer in this run when it could not be carried out, shown
+/// until the user changes the Settings box (see `State::show_login_note`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum LoginNote {
     #[default]
     None,
-    /// The login item was turned on.
-    TurnedOn,
-    /// The agent could not be written (the error): it stays off and the next launch tries again.
+    /// The agent could not be written (the error): it stays off and the next launch asks again.
     Failed(String),
 }
 
@@ -130,7 +125,6 @@ impl LoginNote {
     fn setup(&self) -> (&'static str, MsgKind) {
         match self {
             LoginNote::None => ("", MsgKind::Info),
-            LoginNote::TurnedOn => (LOGIN_NOTE_SETUP, MsgKind::Info),
             LoginNote::Failed(_) => (LOGIN_NOTE_SETUP_FAILED, MsgKind::Error),
         }
     }
@@ -139,9 +133,8 @@ impl LoginNote {
     fn settings(&self) -> (String, MsgKind) {
         match self {
             LoginNote::None => (String::new(), MsgKind::Info),
-            LoginNote::TurnedOn => (LOGIN_NOTE_SETTINGS.to_string(), MsgKind::Info),
             LoginNote::Failed(e) => (
-                format!("ZTab could not turn on start at login by itself ({e}). It tries again at its next launch."),
+                format!("ZTab could not turn on start at login ({e}). It asks again at its next launch."),
                 MsgKind::Error,
             ),
         }
@@ -233,10 +226,12 @@ struct State {
     settings_win: RefCell<Option<Rc<SettingsWindow>>>,
     /// Start-at-login state last read from the agent file (None: not read yet).
     login_state: RefCell<Option<settings::LoginState>>,
-    /// What the first-launch rule did with the login item at this launch (turned it on, or could
-    /// not), until the user changes the box: the Set up and Settings windows say so (see
-    /// `show_login_note`).
+    /// The first launch's start-at-login answer could not be carried out, until the user changes
+    /// the box: the Set up and Settings windows say so (see `show_login_note`).
     login_note: RefCell<LoginNote>,
+    /// The first launch's question ("Start ZTab when I log in" in the Set up window) is open in
+    /// this run: the window shows the box, and closing it answers (see `answer_login`).
+    login_ask: Cell<bool>,
     /// The "Set up ZTab" window, built the first time it is shown, then kept.
     setup_win: RefCell<Option<Rc<SetupWindow>>>,
     /// ZTab's windows that were closed (Settings, Set up) and not shown since: never listed in
@@ -449,6 +444,7 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
         settings_win: RefCell::new(None),
         login_state: RefCell::new(None),
         login_note: RefCell::new(LoginNote::None),
+        login_ask: Cell::new(false),
         setup_win: RefCell::new(None),
         own_closed: Cell::new([true, true]),
         setup: RefCell::new(SetupCtl::default()),
@@ -752,9 +748,9 @@ fn main() {
     for n in notes {
         log(&format!("settings: {n}"));
     }
-    // Start at login on the very first launch (after the diagnostics modes returned above, and
-    // only in the ZTab that holds the instance lock).
-    st.first_launch_login(prior);
+    // Ask about start at login on the very first launch (after the diagnostics modes returned
+    // above, and only in the ZTab that holds the instance lock): the Set up window asks.
+    let ask_login = st.first_launch_login(prior);
 
     // Permissions are only checked here, never requested (no system dialog at launch): when one
     // is missing the Set up window opens, and its buttons ask macOS (see setup.rs). It also opens
@@ -775,7 +771,8 @@ fn main() {
         st.settings.borrow().skip_screen_recording,
         args.iter().any(|a| a == "--setup-window"),
         reopen.is_some(),
-    );
+    )
+    .or(ask_login.then_some("first launch: asks about start at login"));
     if let Some(why) = setup_reason {
         log(&format!("setup: the Set up window opens at launch: {why}"));
         launch_step(Duration::from_millis(150), "setup window", move |st| st.show_setup(why));

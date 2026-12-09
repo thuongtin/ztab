@@ -15,12 +15,13 @@
 //!   next login; unloading it now would kill a ZTab that launchd started). The command line
 //!   (`ztab --set-login on|off`, used by `scripts/install.sh --login`) also boots the job in or
 //!   out of launchd.
-//! * First launch ([`first_launch`]): ZTab turns its login item on by itself only on the very
-//!   first launch of an installed copy for this user, and records in the settings
-//!   (`login_item_offered`) that the question is settled, so it never does it again (see the rule
-//!   there). When the agent cannot be written it records `login_item_retry` instead and the next
-//!   launch tries again. These records edit their line of the settings file ([`Paths::record`]);
-//!   the rest of the file stays as it was.
+//! * First launch ([`first_launch`]): ZTab never turns its login item on by itself. On the very
+//!   first launch of an installed copy for this user it asks, in the Set up window ("Start ZTab
+//!   when I log in", ticked by default), and records in the settings (`login_item_offered`) that
+//!   the question is settled once it is answered ([`Paths::apply_login_answer`]), so it never asks
+//!   again (see the rule there). Until then the settings say `login_item_retry` and the next
+//!   launch asks again; so they do when the agent cannot be written. These records edit their
+//!   line of the settings file ([`Paths::record`]); the rest of the file stays as it was.
 //! * Disk writes happen on the `ztab-settings` thread ([`Writer`]); saves are coalesced.
 
 use std::io::Write as _;
@@ -576,18 +577,18 @@ pub enum FirstLaunch {
     /// ZTab ran before for this user (the signs): the login item stays as it is, on or off (a
     /// user who turned it off keeps it off), and the question is recorded as settled.
     RanBefore(Vec<&'static str>),
-    /// The very first launch for this user (or a retry, see [`Settings::login_item_retry`]): turn
-    /// the login item on and record that; if the agent cannot be written, record a retry instead.
-    TurnOn,
+    /// The very first launch for this user (or a retry, see [`Settings::login_item_retry`]): ask
+    /// in the Set up window, and record a retry until the question is answered.
+    Ask,
 }
 
-/// The first-launch rule. ZTab turns its login item on by itself only on the very first launch of
-/// an installed copy for this user, so opening the app once (a Homebrew install, which cannot do
-/// it while installing) is enough:
+/// The first-launch rule. ZTab asks about its login item only on the very first launch of an
+/// installed copy for this user (the Set up window's "Start ZTab when I log in", ticked by
+/// default), and never turns it on without that answer:
 ///
-/// 1. `login_item_offered = true` in the settings: settled, nothing happens. Outcomes 3 and 4
-///    record it (4 only once the agent is written), and so do the Settings checkbox and
-///    `ztab --set-login on|off`.
+/// 1. `login_item_offered = true` in the settings: settled, nothing happens. Outcome 3 records
+///    it, so does the answer to 4 (once the agent is written, when the answer is yes), and so do
+///    the Settings checkbox and `ztab --set-login on|off`.
 /// 2. Not an installed copy ([`install_placement`]): nothing happens and nothing is recorded.
 /// 3. Any sign that ZTab ran before for this user: a file at the login agent's path, the settings
 ///    file, the settings folder, the log (`ztab.log` or `ztab.log.1`) or the single-instance lock
@@ -595,11 +596,13 @@ pub enum FirstLaunch {
 ///    question is recorded: a user who had turned it off (unticking deletes the agent and may
 ///    leave no settings file) never gets it back. In the isolated test mode only the settings
 ///    file and the agent file inside the test directory count (see [`Evidence::isolated`]). After
-///    a failed first launch (`login_item_retry = true`) only an agent file counts: the other
-///    traces are that launch's own.
-/// 4. Otherwise: the first launch. Turn the login item on (write the agent for this binary) and
-///    record it. When the agent cannot be written (an unwritable `~/Library/LaunchAgents`, a full
-///    disk), record `login_item_retry = true` instead, so the next launch tries again.
+///    a first launch whose question is still open (`login_item_retry = true`) only an agent file
+///    counts: the other traces are that launch's own.
+/// 4. Otherwise: the first launch. Record `login_item_retry = true` and ask. The answer records
+///    the question as settled (a yes writes the agent for this binary first). Until it comes (ZTab
+///    quit or restarted with the window open), and when the agent cannot be written (an
+///    unwritable `~/Library/LaunchAgents`, a full disk), `login_item_retry` stays, so the next
+///    launch asks again.
 ///
 /// The records are line edits of the settings file ([`Paths::record`]), so the rest of the file
 /// stays exactly as it was.
@@ -628,11 +631,11 @@ pub fn first_launch(ev: &Evidence, placement: Result<(), &'static str>) -> First
             signs.push("the instance lock file");
         }
     }
-    if signs.is_empty() { FirstLaunch::TurnOn } else { FirstLaunch::RanBefore(signs) }
+    if signs.is_empty() { FirstLaunch::Ask } else { FirstLaunch::RanBefore(signs) }
 }
 
 /// Whether `program` (this binary, as [`current_program`] names it) is an installed copy, the only
-/// kind that turns the login item on by itself: inside an app bundle; not run through App
+/// kind that asks about the login item at its first launch: inside an app bundle; not run through App
 /// Translocation (a downloaded copy opened where it lies, from a randomised read-only path); not on
 /// a mounted volume (`/Volumes/…`, such as a disk image) or a read-only file system
 /// (`read_only`); not a build's output (`target/debug|release/…`, or a bundle directly in a `dist`
@@ -677,7 +680,7 @@ pub fn read_only_volume(path: &str) -> bool {
 pub enum Record {
     /// Settled: `login_item_offered = true`, and no `login_item_retry` line.
     Settled,
-    /// Still open, tried again at the next launch: `login_item_retry = true`.
+    /// Still open, asked again at the next launch: `login_item_retry = true`.
     Retry,
 }
 
@@ -701,7 +704,7 @@ impl Record {
     pub fn describe(self) -> &'static str {
         match self {
             Record::Settled => "login_item_offered = true",
-            Record::Retry => "login_item_retry = true (the next launch tries again)",
+            Record::Retry => "login_item_retry = true (the next launch asks again)",
         }
     }
 }
@@ -736,7 +739,7 @@ pub fn edit_conf(text: &[u8], key: &str, value: Option<&str>) -> Vec<u8> {
     out
 }
 
-/// What [`Paths::apply_first_launch`] did with the login item.
+/// What [`Paths::apply_first_launch`] or [`Paths::apply_login_answer`] did with the login item.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LoginApplied {
     /// Not touched (nothing to do, or a file was already at the agent's path).
@@ -749,7 +752,7 @@ pub enum LoginApplied {
     Failed(String),
 }
 
-/// The result of [`Paths::apply_first_launch`].
+/// The result of [`Paths::apply_first_launch`] or [`Paths::apply_login_answer`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub login: LoginApplied,
@@ -804,22 +807,37 @@ impl Paths {
         write_atomic(&self.settings_file, &new).map(|()| true).map_err(|e| format!("{file}: {e}"))
     }
 
-    /// Carry out a [`first_launch`] answer: `TurnOn` writes the login agent for `program` (unless
-    /// a file appeared at its path meanwhile: never overwrite one) and records `Settled`, or
-    /// `Retry` when the agent could not be written; `RanBefore` records `Settled`. It does not run
-    /// `launchctl`: launchd loads the agent at the next login, as when the Settings checkbox is
-    /// ticked (this ZTab runs already; loading the job now would start a second one, which would
-    /// exit at once). Disk work: never on the main thread.
-    pub fn apply_first_launch(&self, d: &FirstLaunch, program: &str) -> Applied {
+    /// Carry out a [`first_launch`] answer: `RanBefore` records `Settled`; `Ask` records `Retry`
+    /// (the question is open until [`Paths::apply_login_answer`]). It never writes the agent.
+    /// Disk work: never on the main thread.
+    pub fn apply_first_launch(&self, d: &FirstLaunch) -> Applied {
         let mut a = Applied::default();
         let record = match d {
             FirstLaunch::Settled | FirstLaunch::NotInstalled(_) => return a,
             FirstLaunch::RanBefore(_) => Record::Settled,
-            FirstLaunch::TurnOn if exists(&self.agent_plist) => {
-                a.done.push(format!("a file appeared at {} meanwhile: left as it is", self.agent_plist.display()));
-                Record::Settled
-            }
-            FirstLaunch::TurnOn => match self.set_login_file(true, program) {
+            FirstLaunch::Ask => Record::Retry,
+        };
+        self.record_into(&mut a, record);
+        a
+    }
+
+    /// The answer to the first launch's question (the Set up window's box): `on` writes the login
+    /// agent for `program` (unless a file appeared at its path meanwhile: never overwrite one) and
+    /// records `Settled`, or keeps `Retry` when the agent could not be written; `off` records
+    /// `Settled` and leaves the login item off. It does not run `launchctl`: launchd loads the
+    /// agent at the next login, as when the Settings checkbox is ticked (this ZTab runs already;
+    /// loading the job now would start a second one, which would exit at once). Disk work: never
+    /// on the main thread.
+    pub fn apply_login_answer(&self, on: bool, program: &str) -> Applied {
+        let mut a = Applied::default();
+        let record = if !on {
+            a.done.push("start at login not chosen: left off".into());
+            Record::Settled
+        } else if exists(&self.agent_plist) {
+            a.done.push(format!("a file is at {} already: left as it is", self.agent_plist.display()));
+            Record::Settled
+        } else {
+            match self.set_login_file(true, program) {
                 Ok(()) => {
                     a.login = LoginApplied::TurnedOn;
                     a.done.push(format!("wrote {} (program {program})", self.agent_plist.display()));
@@ -830,8 +848,14 @@ impl Paths {
                     a.login = LoginApplied::Failed(e.to_string());
                     Record::Retry
                 }
-            },
+            }
         };
+        self.record_into(&mut a, record);
+        a
+    }
+
+    /// Record `r` ([`Paths::record`]) and say so in `a`.
+    fn record_into(&self, a: &mut Applied, record: Record) {
         a.record = Some(record);
         match self.record(record) {
             Ok(changed) => a.done.push(format!(
@@ -842,7 +866,6 @@ impl Paths {
             )),
             Err(e) => a.errors.push(e),
         }
-        a
     }
 }
 
@@ -1330,7 +1353,7 @@ mod tests {
     fn first_launch_rule() {
         use FirstLaunch::*;
         // A fresh user: no record, no agent, no settings, no log, no lock file.
-        assert_eq!(first_launch(&fresh(), Ok(())), TurnOn);
+        assert_eq!(first_launch(&fresh(), Ok(())), Ask);
         // Each sign of an earlier run alone keeps the login item as it is (and is recorded).
         let one = |f: fn(&mut Evidence)| {
             let mut e = fresh();
@@ -1368,7 +1391,7 @@ mod tests {
             prior: PriorRun { log: true, lock_file: true },
             ..fresh()
         };
-        assert_eq!(first_launch(&iso, Ok(())), TurnOn);
+        assert_eq!(first_launch(&iso, Ok(())), Ask);
         iso.settings_file = true;
         assert_eq!(first_launch(&iso, Ok(())), RanBefore(vec!["the settings file"]));
         iso.settings_file = false;
@@ -1394,8 +1417,9 @@ mod tests {
                 "the instance lock file"
             ])
         );
-        // A retry (the last first launch could not write the agent): its own traces do not count,
-        // an agent file still does, a record still settles it, and only an installed copy retries.
+        // A retry (the last first launch's question is still open, or the agent could not be
+        // written): its own traces do not count, an agent file still does, a record still settles
+        // it, and only an installed copy asks again.
         let retry = Evidence {
             retry: true,
             settings_file: true,
@@ -1403,15 +1427,15 @@ mod tests {
             prior: PriorRun { log: true, lock_file: true },
             ..fresh()
         };
-        assert_eq!(first_launch(&retry, Ok(())), TurnOn);
-        assert_eq!(first_launch(&Evidence { isolated: true, ..retry }, Ok(())), TurnOn);
+        assert_eq!(first_launch(&retry, Ok(())), Ask);
+        assert_eq!(first_launch(&Evidence { isolated: true, ..retry }, Ok(())), Ask);
         assert_eq!(first_launch(&Evidence { agent: true, ..retry }, Ok(())), RanBefore(vec!["a login agent file"]));
         assert_eq!(first_launch(&Evidence { recorded: true, ..retry }, Ok(())), Settled);
         assert_eq!(first_launch(&retry, Err("x")), NotInstalled("x"));
     }
 
     #[test]
-    fn only_an_installed_copy_turns_it_on() {
+    fn only_an_installed_copy_asks() {
         let ok = |p: &str| install_placement(p, false);
         assert_eq!(ok(APP), Ok(()));
         assert_eq!(ok("/Users/a/Applications/ZTab.app/Contents/MacOS/ztab"), Ok(()));
@@ -1457,8 +1481,18 @@ mod tests {
         let ev = p.first_launch_evidence(&s, prior);
         assert_eq!(ev, Evidence { settings_folder: true, prior, isolated: true, ..Evidence::default() });
         let d = first_launch(&ev, Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
-        let a = p.apply_first_launch(&d, &prog);
+        assert_eq!(d, FirstLaunch::Ask);
+        // Asking writes no agent: it records that the question is open.
+        let a = p.apply_first_launch(&d);
+        assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Retry), 0), "{a:?}");
+        assert!(!p.agent_plist.exists());
+        assert_eq!(p.login_state(&prog), LoginState::Off);
+        // Not answered (ZTab quit with the window open): the next launch asks again.
+        let (s1, _, _) = p.load();
+        assert_eq!((s1.login_item_offered, s1.login_item_retry), (false, true));
+        assert_eq!(first_launch(&p.first_launch_evidence(&s1, prior), Ok(())), FirstLaunch::Ask);
+        // Answered yes (the box as it comes, ticked): the agent for this binary, settled.
+        let a = p.apply_login_answer(true, &prog);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::TurnedOn, Some(Record::Settled), 0), "{a:?}");
         assert!(a.done[0].starts_with("wrote") && a.done[1].starts_with("recorded"), "{a:?}");
         assert_eq!(p.login_state(&prog), LoginState::On);
@@ -1474,6 +1508,16 @@ mod tests {
         assert_eq!(first_launch(&p.first_launch_evidence(&s3, prior), Ok(())), FirstLaunch::Settled);
         assert_eq!(p.login_state(&prog), LoginState::Off);
 
+        // Answered no (the box unticked): no agent, settled, never asked again.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(p.apply_first_launch(&FirstLaunch::Ask).record, Some(Record::Retry));
+        let a = p.apply_login_answer(false, &prog);
+        assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Settled), 0), "{a:?}");
+        assert!(!p.agent_plist.exists());
+        let (s5, _, _) = p.load();
+        assert_eq!((s5.login_item_offered, s5.login_item_retry), (true, false));
+        assert_eq!(first_launch(&p.first_launch_evidence(&s5, prior), Ok(())), FirstLaunch::Settled);
+
         // A directory with settings from an earlier version (no record) and no agent: ran before;
         // the agent is not written, the record is, as one more line.
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1482,7 +1526,7 @@ mod tests {
         let (s4, _, _) = p.load();
         let d = first_launch(&p.first_launch_evidence(&s4, prior), Ok(()));
         assert_eq!(d, FirstLaunch::RanBefore(vec!["the settings file"]));
-        let a = p.apply_first_launch(&d, &prog);
+        let a = p.apply_first_launch(&d);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::Untouched, Some(Record::Settled), 0), "{a:?}");
         assert!(!p.agent_plist.exists());
         assert_eq!(
@@ -1490,13 +1534,13 @@ mod tests {
             "show_delay_ms = 80\nlogin_item_offered = true\n"
         );
 
-        // A file that appears at the agent's path between the decision and the write is kept.
+        // A file that appears at the agent's path before the answer is kept.
         std::fs::remove_dir_all(&dir).unwrap();
         let d = first_launch(&p.first_launch_evidence(&Settings::default(), prior), Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
+        assert_eq!(d, FirstLaunch::Ask);
         std::fs::create_dir_all(p.agent_plist.parent().unwrap()).unwrap();
         std::fs::write(&p.agent_plist, "not ours").unwrap();
-        let a = p.apply_first_launch(&d, &prog);
+        let a = p.apply_login_answer(true, &prog);
         assert!(
             a.done[0].contains("left as it is")
                 && a.login == LoginApplied::Untouched
@@ -1508,14 +1552,14 @@ mod tests {
         // Settled and not-installed answers change nothing.
         std::fs::remove_dir_all(&dir).unwrap();
         for d in [FirstLaunch::Settled, FirstLaunch::NotInstalled("x")] {
-            assert_eq!(p.apply_first_launch(&d, &prog), Applied::default());
+            assert_eq!(p.apply_first_launch(&d), Applied::default());
             assert!(!dir.exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_failed_first_launch_is_retried() {
+    fn a_failed_answer_is_asked_again() {
         let dir = tmpdir("retry");
         let p = Paths::isolated(&dir);
         let prog = "/Applications/ZTab.app/Contents/MacOS/ztab";
@@ -1524,26 +1568,24 @@ mod tests {
         let agents = p.agent_plist.parent().unwrap().to_path_buf();
         std::fs::write(&agents, "not a folder").unwrap();
         let d = first_launch(&p.first_launch_evidence(&p.load().0, prior), Ok(()));
-        assert_eq!(d, FirstLaunch::TurnOn);
-        let a = p.apply_first_launch(&d, prog);
+        assert_eq!(d, FirstLaunch::Ask);
+        assert_eq!(p.apply_first_launch(&d).record, Some(Record::Retry));
+        let a = p.apply_login_answer(true, prog);
         let LoginApplied::Failed(e) = &a.login else { panic!("{a:?}") };
         assert!(!e.is_empty() && !e.contains('/'), "short, for the windows: {e}");
         assert_eq!(a.record, Some(Record::Retry));
         assert!(a.errors.len() == 1 && a.errors[0].starts_with("could not write"), "{a:?}");
-        // Not settled: the retry marker is recorded instead, and start at login is off.
+        // Not settled: the retry marker stays, and start at login is off.
         let (s, _, _) = p.load();
         assert_eq!((s.login_item_offered, s.login_item_retry), (false, true));
         assert_eq!(p.login_state(prog), LoginState::Off);
-        // The next launch tries again, although the settings file (the marker's) exists now.
+        // The next launch asks again, although the settings file (the marker's) exists now.
         let ev = p.first_launch_evidence(&s, prior);
         assert!(ev.settings_file && ev.retry);
-        assert_eq!(first_launch(&ev, Ok(())), FirstLaunch::TurnOn);
-        // Still failing: still open.
-        assert_eq!(p.apply_first_launch(&FirstLaunch::TurnOn, prog).record, Some(Record::Retry));
-        assert_eq!(first_launch(&p.first_launch_evidence(&p.load().0, prior), Ok(())), FirstLaunch::TurnOn);
+        assert_eq!(first_launch(&ev, Ok(())), FirstLaunch::Ask);
         // Fixed (the folder can be created): turned on, settled, the marker gone.
         std::fs::remove_file(&agents).unwrap();
-        let a = p.apply_first_launch(&FirstLaunch::TurnOn, prog);
+        let a = p.apply_login_answer(true, prog);
         assert_eq!((&a.login, a.record, a.errors.len()), (&LoginApplied::TurnedOn, Some(Record::Settled), 0), "{a:?}");
         let text = std::fs::read_to_string(&p.settings_file).unwrap();
         assert!(text.contains("\nlogin_item_offered = true\n") && !text.contains("login_item_retry"), "{text}");

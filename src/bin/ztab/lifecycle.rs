@@ -547,7 +547,7 @@ pub(crate) fn first_launch_check(paths: &Paths, prior: settings::PriorRun) -> i3
     println!("first launch: {d:?} (program {program}; evidence {ev:?}; decided in {ms:.3} ms)");
     let mut code = 0;
     if paths.isolated {
-        let a = paths.apply_first_launch(&d, &program);
+        let a = paths.apply_first_launch(&d);
         println!(
             "applied: login item {:?}; record {:?}; {}",
             a.login,

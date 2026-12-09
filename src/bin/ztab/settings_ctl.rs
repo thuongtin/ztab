@@ -201,6 +201,13 @@ impl State {
         if self.login_note.replace(LoginNote::None) != LoginNote::None {
             self.show_login_note();
         }
+        // This answers the first launch's question too: the Set up window stops asking.
+        if self.login_ask.replace(false) {
+            if let Some(w) = self.setup_window() {
+                w.set_login_question(false);
+            }
+            log("login item: answered in Settings: the Set up window no longer asks");
+        }
         let s = *self.settings.borrow();
         let record = !s.login_item_offered || s.login_item_retry;
         if record {
@@ -243,22 +250,16 @@ impl State {
 
     /// The first-launch rule at launch (see `settings::first_launch`): the evidence and the
     /// decision are a few `stat`s on the main thread (measured and logged; `prior` was taken
-    /// before the log and the instance lock existed); the agent and the record are written on the
-    /// settings thread, and the in-memory settings take the record from that result (a settled
-    /// question, or a retry when the agent could not be written). No `launchctl`: launchd loads
-    /// the agent at the next login, as when the box is ticked (this ZTab runs already). The Set up
-    /// window (if it shows) and the Settings window say in this run that the login item was
-    /// turned on, or could not be.
-    ///
-    /// A known race, left as it is: a settings save queued between the decision and the main
-    /// thread's update (a user change within about a millisecond of launch, before any window can
-    /// take one) writes the old in-memory flags over the record; the next launch then decides
-    /// again from the evidence (the agent, or the traces of this run).
-    pub(crate) fn first_launch_login(&self, prior: settings::PriorRun) {
+    /// before the log and the instance lock existed); the record is written on the settings
+    /// thread, and the in-memory settings take it from that result. Returns whether this launch
+    /// asks (`FirstLaunch::Ask`): then the Set up window opens with "Start ZTab when I log in"
+    /// (ticked by default), and closing it answers (`answer_login`). ZTab never turns the login
+    /// item on without that answer.
+    pub(crate) fn first_launch_login(&self, prior: settings::PriorRun) -> bool {
         let (d, program, ms) = decide_first_launch(&self.paths, &self.settings.borrow(), prior);
         let iso = if self.paths.isolated { " [isolated]" } else { "" };
-        let retry = if self.settings.borrow().login_item_retry {
-            " (again: the last launch could not write the agent)"
+        let again = if self.settings.borrow().login_item_retry {
+            " (again: the last launch's question is still open)"
         } else {
             ""
         };
@@ -267,25 +268,66 @@ impl State {
                 log(&format!(
                     "login item: settled before (login_item_offered = true){iso}: not changed (checked in {ms:.2} ms)"
                 ));
-                return;
+                return false;
             }
             FirstLaunch::NotInstalled(why) => {
-                log(&format!(
-                    "login item: not turned on by itself: this copy is {why} ({program}; checked in {ms:.2} ms)"
-                ));
-                return;
+                log(&format!("login item: not asked about: this copy is {why} ({program}; checked in {ms:.2} ms)"));
+                return false;
             }
             FirstLaunch::RanBefore(signs) => log(&format!(
                 "login item: ZTab ran before for this user{iso} (found {}): left as it is, recording that (checked in {ms:.2} ms)",
                 signs.join(", ")
             )),
-            FirstLaunch::TurnOn => log(&format!(
-                "login item: first launch for this user{iso}: turning start at login on{retry} (checked in {ms:.2} ms)"
+            FirstLaunch::Ask => log(&format!(
+                "login item: first launch for this user{iso}: asking in the Set up window{again} (checked in {ms:.2} ms)"
             )),
         }
+        let ask = d == FirstLaunch::Ask;
+        self.login_ask.set(ask);
         let paths = self.paths.clone();
         self.writer.run(move || {
-            let a = paths.apply_first_launch(&d, &program);
+            let a = paths.apply_first_launch(&d);
+            log(&format!(
+                "login item: {}{}",
+                a.done.join("; "),
+                if a.errors.is_empty() { String::new() } else { format!("; error: {}", a.errors.join("; ")) },
+            ));
+            DispatchQueue::main().exec_async(move || {
+                let Some(st) = state() else { return };
+                let Some(r) = a.record else { return };
+                let cur = *st.settings.borrow();
+                // Answered meanwhile (the window closed, or the Settings box): that record is
+                // newer than this one, and was written after it.
+                if !(r == Record::Retry && cur.login_item_offered) {
+                    *st.settings.borrow_mut() = r.apply(&cur);
+                }
+            });
+        });
+        ask
+    }
+
+    /// The first launch's question answered (`why`: the Set up window closed): ticked writes the
+    /// login agent for this binary, unticked leaves start at login off; either records the
+    /// question as settled (on the settings thread; the in-memory copy takes it now, so every
+    /// later save keeps it). When the agent cannot be written the question stays open (the next
+    /// launch asks again) and the windows say so. Nothing when no question is open.
+    pub(crate) fn answer_login(&self, why: &str) {
+        if !self.login_ask.replace(false) {
+            return;
+        }
+        let Some(win) = self.setup_window() else { return };
+        let Some(on) = win.login_choice() else { return };
+        win.set_login_question(false);
+        log(&format!(
+            "login item: answered in the Set up window ({why}): Start ZTab when I log in {}",
+            if on { "ticked" } else { "unticked" }
+        ));
+        let s = *self.settings.borrow();
+        *self.settings.borrow_mut() = Record::Settled.apply(&s);
+        let paths = self.paths.clone();
+        let program = settings::current_program();
+        self.writer.run(move || {
+            let a = paths.apply_login_answer(on, &program);
             let now = paths.login_state(&program);
             log(&format!(
                 "login item: {}{}; start at login is {} ({}){}",
@@ -296,36 +338,31 @@ impl State {
                 match &a.login {
                     LoginApplied::TurnedOn if now.checked() =>
                         "; ZTab will start when the user logs in (Settings… can turn that off)",
-                    LoginApplied::Failed(_) => "; not turned on: the next launch tries again",
+                    LoginApplied::Failed(_) => "; not turned on: the next launch asks again",
                     _ => "",
                 }
             ));
             DispatchQueue::main().exec_async(move || {
                 let Some(st) = state() else { return };
-                if let Some(r) = a.record {
-                    let s = r.apply(&st.settings.borrow());
-                    *st.settings.borrow_mut() = s;
+                if a.record == Some(Record::Retry) {
+                    let cur = *st.settings.borrow();
+                    *st.settings.borrow_mut() = Settings { login_item_offered: false, login_item_retry: true, ..cur };
                 }
-                let note = match a.login {
-                    LoginApplied::TurnedOn if now.checked() => LoginNote::TurnedOn,
-                    LoginApplied::Failed(e) => LoginNote::Failed(e),
-                    _ => LoginNote::None,
-                };
                 if let Some(w) = st.settings_window() {
                     w.set_login(Some(now.checked()));
                 }
                 *st.login_state.borrow_mut() = Some(now);
-                if note != LoginNote::None {
-                    *st.login_note.borrow_mut() = note;
+                if let LoginApplied::Failed(e) = a.login {
+                    *st.login_note.borrow_mut() = LoginNote::Failed(e);
                     st.show_login_note();
                 }
             });
         });
     }
 
-    /// What the first-launch rule did at this launch (`login_note`), in the windows that are
-    /// built: the Set up window's login line, the Settings window's message (when it is open).
-    /// Cleared when the user changes the box.
+    /// The first launch's answer could not be carried out (`login_note`), in the windows that
+    /// are built: the Set up window's login line, the Settings window's message (when it is
+    /// open). Cleared when the user changes the box.
     pub(crate) fn show_login_note(&self) {
         let note = self.login_note.borrow().clone();
         if let Some(w) = self.setup_window() {

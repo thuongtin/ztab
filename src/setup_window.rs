@@ -1,12 +1,14 @@
 //! The "Set up ZTab" window (main thread only): one row per permission (status and a "Grant…"
 //! button), a message line, "Restart ZTab" and the main button (Done / Skip Thumbnails / Later).
 //! It only reports what the user did ([`SetupEvent`]) and shows what it is told; `setup_ctl.rs`
-//! decides (with `setup.rs`). A line under the message says when ZTab turned its login item on at
-//! this, its first, launch, or could not (empty otherwise).
+//! decides (with `setup.rs`). Under the message, at ZTab's first launch for this user, a box asks
+//! "Start ZTab when I log in" (ticked by default; closing the window answers). The same place says
+//! when that answer could not be carried out (empty otherwise).
 //!
 //! Accessibility identifiers for the end-to-end test: `ztab.setup.ax.status`,
 //! `ztab.setup.ax.grant`, `ztab.setup.screen.status`, `ztab.setup.screen.grant`,
-//! `ztab.setup.message`, `ztab.setup.login`, `ztab.setup.restart`, `ztab.setup.primary`.
+//! `ztab.setup.message`, `ztab.setup.login`, `ztab.setup.login.box`, `ztab.setup.restart`,
+//! `ztab.setup.primary`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,8 +17,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBackingStoreType, NSButton, NSColor, NSEvent, NSFont, NSScreen, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility, NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlStateValueOn, NSEvent, NSFont,
+    NSScreen, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 
@@ -40,6 +42,9 @@ pub enum SetupEvent {
     Key(bool),
     /// It was moved.
     Moved,
+    /// "Start ZTab when I log in" was ticked (`true`) or unticked. Only the window's closing
+    /// answers the question (with the box's state then).
+    LoginBox(bool),
 }
 
 type OnEvent = Rc<dyn Fn(SetupEvent)>;
@@ -100,6 +105,12 @@ define_class!(
         fn primary_clicked(&self, _sender: Option<&AnyObject>) {
             self.emit(SetupEvent::Primary);
         }
+
+        #[unsafe(method(loginBoxToggled:))]
+        fn login_box_toggled(&self, sender: Option<&AnyObject>) {
+            let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            self.emit(SetupEvent::LoginBox(b.state() == NSControlStateValueOn));
+        }
     }
 );
 
@@ -127,6 +138,7 @@ pub struct SetupWindow {
     screen: Row,
     message: Retained<NSTextField>,
     login_note: Retained<NSTextField>,
+    login_box: Retained<NSButton>,
     primary: Retained<NSButton>,
     primary_kind: Cell<Primary>,
     placed: Cell<bool>,
@@ -225,10 +237,24 @@ impl SetupWindow {
         let message = label(mtm, "", NSFont::systemFontOfSize(12.0), true);
         set_id(&message, "ztab.setup.message");
         add(&message, x0, 206.0, W - 2.0 * x0, 36.0);
-        // One line: the login item was turned on at this first launch (see `set_login_note`).
+        // One line: the first launch's start-at-login answer could not be carried out (see
+        // `set_login_note`). The box (see `set_login_question`) takes the same place before that.
         let login_note = label(mtm, "", NSFont::systemFontOfSize(12.0), true);
         set_id(&login_note, "ztab.setup.login");
         add(&login_note, x0, 244.0, W - 2.0 * x0, 18.0);
+        // SAFETY: target/action valid for the window's lifetime (the target is kept in `self`).
+        let login_box = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Start ZTab when I log in"),
+                Some(target_obj),
+                Some(sel!(loginBoxToggled:)),
+                mtm,
+            )
+        };
+        set_id(&login_box, "ztab.setup.login.box");
+        login_box.setState(NSControlStateValueOn);
+        login_box.setHidden(true);
+        add(&login_box, x0, 243.0, W - 2.0 * x0, 20.0);
 
         let restart = button("Restart ZTab", sel!(restartZTab:), "ztab.setup.restart");
         add(&restart, x0 - 6.0, 274.0, 150.0, 30.0);
@@ -242,6 +268,7 @@ impl SetupWindow {
             screen,
             message,
             login_note,
+            login_box,
             primary,
             primary_kind: Cell::new(Primary::Done),
             placed: Cell::new(false),
@@ -337,8 +364,22 @@ impl SetupWindow {
         self.primary_kind.get()
     }
 
-    /// The login line: ZTab turned its login item on at this launch, or could not (empty: no
-    /// line).
+    /// The first launch's question: `true` shows "Start ZTab when I log in" (ticked when it was
+    /// hidden: the default answer is yes; left as the user set it when it shows already);
+    /// `false` hides it.
+    pub fn set_login_question(&self, open: bool) {
+        if open && self.login_box.isHidden() {
+            self.login_box.setState(NSControlStateValueOn);
+        }
+        self.login_box.setHidden(!open);
+    }
+
+    /// The answer the box gives now: `Some(ticked)` while it shows, `None` otherwise.
+    pub fn login_choice(&self) -> Option<bool> {
+        (!self.login_box.isHidden()).then(|| self.login_box.state() == NSControlStateValueOn)
+    }
+
+    /// The login line: the first launch's answer could not be carried out (empty: no line).
     pub fn set_login_note(&self, text: &str, kind: MsgKind) {
         let color = match kind {
             MsgKind::Info => NSColor::secondaryLabelColor(),
