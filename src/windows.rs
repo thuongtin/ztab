@@ -89,12 +89,91 @@ struct Psn {
     lo: u32,
 }
 
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn _AXUIElementGetWindow(element: &AXUIElement, wid: *mut u32) -> AXError;
-    fn GetProcessForPID(pid: libc::pid_t, psn: *mut Psn) -> i32;
-    /// Returns a +1 AXUIElement for a remote token (pid, 0, 'coco', element id), or NULL.
-    fn _AXUIElementCreateWithRemoteToken(token: &objc2_core_foundation::CFData) -> *mut AXUIElement;
+type AxGetWindow = unsafe extern "C" fn(&AXUIElement, *mut u32) -> AXError;
+type GetProcessForPid = unsafe extern "C" fn(libc::pid_t, *mut Psn) -> i32;
+/// Returns a +1 AXUIElement for a remote token (pid, 0, 'coco', element id), or NULL.
+type AxCreateWithRemoteToken = unsafe extern "C" fn(&objc2_core_foundation::CFData) -> *mut AXUIElement;
+
+/// Private HIServices functions, looked up at run time like the SkyLight ones: a macOS release
+/// that drops one degrades the feature that needs it instead of stopping ZTab at launch (a
+/// link-time import of a missing symbol is a dyld error before `main`).
+struct Hi {
+    /// Without it no AX window maps to a CGWindowID: windows are listed from CoreGraphics only.
+    get_window: Option<AxGetWindow>,
+    /// Without it switching falls back to the public app activation.
+    get_process_for_pid: Option<GetProcessForPid>,
+    /// Without it windows on other Spaces are not reached through AX.
+    create_with_remote_token: Option<AxCreateWithRemoteToken>,
+}
+
+/// Look `name` up in the image at `path` (loaded if needed), then in every loaded image.
+///
+/// # Safety
+/// `path` must name a system framework binary (loading runs its initializers).
+unsafe fn load_symbol(path: &std::ffi::CStr, name: &std::ffi::CStr) -> *mut c_void {
+    // SAFETY: dlopen / dlsym with valid C strings; a null handle is checked.
+    unsafe {
+        let handle = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY);
+        let mut p = std::ptr::null_mut();
+        if !handle.is_null() {
+            p = libc::dlsym(handle, name.as_ptr() as *const c_char);
+        }
+        if p.is_null() {
+            p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const c_char);
+        }
+        p
+    }
+}
+
+fn hi() -> &'static Hi {
+    static HI: OnceLock<Hi> = OnceLock::new();
+    HI.get_or_init(|| {
+        let path =
+            c"/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices";
+        let load = |name: &std::ffi::CStr| {
+            // SAFETY: HIServices is a system framework (already loaded: AX comes from it).
+            let p = unsafe { load_symbol(path, name) };
+            (!p.is_null()).then_some(p)
+        };
+        // SAFETY: each symbol has the signature of its type (the same ones AltTab and yabai use).
+        let hi = unsafe {
+            Hi {
+                get_window: load(c"_AXUIElementGetWindow").map(|p| std::mem::transmute::<*mut c_void, AxGetWindow>(p)),
+                get_process_for_pid: load(c"GetProcessForPID")
+                    .map(|p| std::mem::transmute::<*mut c_void, GetProcessForPid>(p)),
+                create_with_remote_token: load(c"_AXUIElementCreateWithRemoteToken")
+                    .map(|p| std::mem::transmute::<*mut c_void, AxCreateWithRemoteToken>(p)),
+            }
+        };
+        let missing: Vec<&str> = [
+            ("_AXUIElementGetWindow", hi.get_window.is_none()),
+            ("GetProcessForPID", hi.get_process_for_pid.is_none()),
+            ("_AXUIElementCreateWithRemoteToken", hi.create_with_remote_token.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(n, gone)| gone.then_some(n))
+        .collect();
+        if !missing.is_empty() {
+            eprintln!("ztab: private HIServices functions missing: {}; degraded", missing.join(", "));
+        }
+        hi
+    })
+}
+
+/// Timeout for AX elements of this process that have none of their own (see
+/// `set_global_ax_timeout`). Longer than `AX_TIMEOUT_S`, which the hot paths set per element:
+/// this one only has to keep a hung app from blocking a thread for the system's 6 s.
+const GLOBAL_AX_TIMEOUT_S: f32 = 1.0;
+
+/// Make every AX element of this process without a timeout of its own give up after
+/// `GLOBAL_AX_TIMEOUT_S` instead of the system's 6 s (elements handed over by AX notifications
+/// and attribute reads start without one). Idempotent; any thread.
+fn set_global_ax_timeout() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: plain constructor and setter; on the system-wide element the timeout is global.
+        unsafe { AXUIElement::new_system_wide().set_messaging_timeout(GLOBAL_AX_TIMEOUT_S) };
+    });
 }
 
 type SlsMainConnectionId = unsafe extern "C" fn() -> c_int;
@@ -115,17 +194,7 @@ fn sky() -> &'static Sky {
     static SKY: OnceLock<Sky> = OnceLock::new();
     SKY.get_or_init(|| unsafe {
         let path = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
-        let handle = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY);
-        let sym = |name: &std::ffi::CStr| -> *mut c_void {
-            let mut p = std::ptr::null_mut();
-            if !handle.is_null() {
-                p = libc::dlsym(handle, name.as_ptr() as *const c_char);
-            }
-            if p.is_null() {
-                p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const c_char);
-            }
-            p
-        };
+        let sym = |name: &std::ffi::CStr| load_symbol(path, name);
         macro_rules! load {
             ($name:literal, $ty:ty) => {{
                 let p = sym($name);
@@ -325,9 +394,15 @@ pub(crate) fn ax_attr_res(el: &AXUIElement, attr: &str) -> Result<CFRetained<CFT
 }
 
 /// CGWindowID of an AX window element (`_AXUIElementGetWindow`).
+/// It is a request to the app, bounded by the element's messaging timeout (or the global one,
+/// see `set_global_ax_timeout`).
 pub(crate) fn ax_window_id(el: &AXUIElement) -> Option<u32> {
+    // Elements handed over by notifications have no timeout of their own yet.
+    set_global_ax_timeout();
+    let f = hi().get_window?;
     let mut wid = 0u32;
-    (unsafe { _AXUIElementGetWindow(el, &mut wid) } == AXError::Success && wid != 0).then_some(wid)
+    // SAFETY: a valid element and out pointer.
+    (unsafe { f(el, &mut wid) } == AXError::Success && wid != 0).then_some(wid)
 }
 
 /// `AXWindows` of an application element, as (CGWindowID, element). Elements without a window id
@@ -337,7 +412,14 @@ pub(crate) fn ax_window_list(app: &AXUIElement) -> Result<Vec<(u32, CFRetained<A
     let wins = wins.downcast::<CFArray>().map_err(|_| AXError::Failure)?;
     // SAFETY: AXWindows is an array of AXUIElement.
     let wins: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(wins) };
-    Ok(wins.iter().filter_map(|el| ax_window_id(&el).map(|wid| (wid, el))).collect())
+    Ok(wins
+        .iter()
+        .filter_map(|el| {
+            // SAFETY: plain AX setter on a valid element (before its first request).
+            unsafe { el.set_messaging_timeout(AX_TIMEOUT_S) };
+            ax_window_id(&el).map(|wid| (wid, el))
+        })
+        .collect())
 }
 
 /// Keys for `read_ax_attrs` (title, subrole, minimized, role), built once per caller.
@@ -444,6 +526,7 @@ pub(crate) fn token_sweep(
 ) -> Vec<(u32, CFRetained<AXUIElement>)> {
     let start = std::time::Instant::now();
     let mut found = Vec::new();
+    let Some(create) = hi().create_with_remote_token else { return found };
     let mut token = [0u8; 20];
     token[0..4].copy_from_slice(&pid.to_ne_bytes());
     token[8..12].copy_from_slice(&0x636f_636fu32.to_ne_bytes());
@@ -453,7 +536,8 @@ pub(crate) fn token_sweep(
         }
         token[12..20].copy_from_slice(&id.to_ne_bytes());
         let data = objc2_core_foundation::CFData::from_bytes(&token);
-        let raw = unsafe { _AXUIElementCreateWithRemoteToken(&data) };
+        // SAFETY: a valid CFData token; the result is +1 or null.
+        let raw = unsafe { create(&data) };
         let Some(raw) = NonNull::new(raw) else { continue };
         let el: CFRetained<AXUIElement> = unsafe { CFRetained::from_raw(raw) };
         unsafe { el.set_messaging_timeout(AX_TIMEOUT_S) };
@@ -780,7 +864,8 @@ fn front_window(w: &WinInfo) -> Option<Fronted> {
     }
     let mut psn = Psn::default();
     if let Some(front) = sky().set_front_process
-        && unsafe { GetProcessForPID(w.pid, &mut psn) } == 0
+        && let Some(get_psn) = hi().get_process_for_pid
+        && unsafe { get_psn(w.pid, &mut psn) } == 0
     {
         let r = unsafe { front(&psn, w.wid, SLPS_USER_GENERATED) };
         mark(t0, "slps");
@@ -1406,6 +1491,29 @@ pub fn focused_window_id() -> Option<u32> {
     unsafe { app.set_messaging_timeout(AX_TIMEOUT_S) };
     let win = ax_attr(&app, "AXFocusedWindow")?.downcast::<AXUIElement>().ok()?;
     ax_window_id(&win)
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use super::*;
+
+    #[test]
+    fn private_hiservices_functions_resolve_on_this_macos() {
+        let hi = hi();
+        assert!(hi.get_window.is_some(), "_AXUIElementGetWindow");
+        assert!(hi.get_process_for_pid.is_some(), "GetProcessForPID");
+        assert!(hi.create_with_remote_token.is_some(), "_AXUIElementCreateWithRemoteToken");
+    }
+
+    #[test]
+    fn a_missing_symbol_resolves_to_null_instead_of_failing() {
+        let path =
+            c"/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices";
+        // SAFETY: a system framework.
+        assert!(unsafe { load_symbol(path, c"_ZTabNoSuchFunction") }.is_null());
+        // SAFETY: a missing image falls back to the loaded ones.
+        assert!(!unsafe { load_symbol(c"/no/such/image", c"_AXUIElementGetWindow") }.is_null());
+    }
 }
 
 #[cfg(test)]
