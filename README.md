@@ -57,6 +57,14 @@ It switches between *windows*, not apps.
   **Quit ZTab**.
   While **secure input** is on, the icon gets a lock and the menu says that macOS is pausing ⌥Tab.
 
+## Download
+
+Each [release](https://github.com/thuongtin/ztab/releases) has a notarized disk image
+(`ZTab-<version>.dmg`, signed with a Developer ID). Open it, drag ZTab to Applications and open it
+from there; quit the upstream ZTab first if it runs (see
+[Moving from the upstream ZTab](#moving-from-the-upstream-ztab)). What changed in each version is in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Build and install
 
 You need the Rust toolchain (`rustup`, stable) and Xcode command line tools.
