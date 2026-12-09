@@ -22,3 +22,6 @@ opt-level = 3
 lto = true
 strip = false
 debug = false
+
+[dev-dependencies]
+proptest = "1"

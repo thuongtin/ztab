@@ -63,6 +63,9 @@ pub struct Tile {
     /// Window width / height (sizes the thumbnail area before the image arrives).
     pub aspect: f64,
     pub minimized: bool,
+    /// The window was closed while the switcher is up: drawn faded, never switched to. The tile
+    /// keeps its place so nothing moves under the pointer or the selection.
+    pub closed: bool,
     /// App group index; consecutive tiles share a group.
     pub group: usize,
 }
@@ -293,26 +296,27 @@ impl Layout {
         self.tiles.iter().position(|r| r.contains(x, y))
     }
 
-    /// Tile in the row above (`dir = -1`) or below (`dir = 1`) whose horizontal
-    /// center is closest to that of `idx`. Clamps: returns `idx` on the first/last row.
-    pub fn vertical_neighbor(&self, idx: usize, dir: isize) -> usize {
+    /// Tile in the row above (`dir = -1`) or below (`dir = 1`) whose horizontal center is
+    /// closest to that of `idx`, leaving out the tiles `skip` names (closed windows); a row with
+    /// only skipped tiles is passed over. Clamps: returns `idx` when there is no such tile.
+    pub fn vertical_neighbor(&self, idx: usize, dir: isize, skip: impl Fn(usize) -> bool) -> usize {
         if idx >= self.tiles.len() {
             return idx.min(self.tiles.len().saturating_sub(1));
         }
-        let row = self.tile_row[idx] as isize + dir;
-        if row < 0 || row as usize >= self.rows.len() {
-            return idx;
-        }
         let cx = self.tiles[idx].cx();
-        self.rows[row as usize]
-            .iter()
-            .copied()
-            .min_by(|&a, &b| {
+        let mut row = self.tile_row[idx] as isize + dir;
+        while row >= 0 && (row as usize) < self.rows.len() {
+            let best = self.rows[row as usize].iter().copied().filter(|&i| !skip(i)).min_by(|&a, &b| {
                 let da = (self.tiles[a].cx() - cx).abs();
                 let db = (self.tiles[b].cx() - cx).abs();
-                da.partial_cmp(&db).unwrap()
-            })
-            .unwrap_or(idx)
+                da.total_cmp(&db)
+            });
+            if let Some(i) = best {
+                return i;
+            }
+            row += dir;
+        }
+        idx
     }
 }
 
@@ -533,6 +537,31 @@ fn labels_landed() {
 }
 
 /// The layers of one tile.
+/// Opacity of a closed tile's label.
+const CLOSED_LABEL_ALPHA: f64 = 0.5;
+
+/// Opacity of a tile's thumbnail: faded when minimized, more when closed.
+fn thumb_alpha(tile: &Tile) -> f64 {
+    if tile.closed {
+        0.25
+    } else if tile.minimized {
+        0.45
+    } else {
+        1.0
+    }
+}
+
+/// Opacity of the big app icon of a tile without a thumbnail.
+fn icon_alpha(tile: &Tile) -> f64 {
+    if tile.closed {
+        0.3
+    } else if tile.minimized {
+        0.55
+    } else {
+        1.0
+    }
+}
+
 struct TileLayers {
     /// Fill shown while the tile has no thumbnail, with the big app icon on it.
     placeholder: Retained<CALayer>,
@@ -1045,7 +1074,7 @@ impl SwitcherView {
                     // SAFETY: a CGImage is valid layer contents.
                     unsafe { tl.thumb.setContents(Some(t.as_ref())) };
                     tl.thumb.setBorderColor(Some(&pal.thumb_edge));
-                    tl.thumb.setOpacity(if tile.minimized { 0.45 } else { 1.0 });
+                    tl.thumb.setOpacity(thumb_alpha(tile) as f32);
                     tl.thumb.setHidden(false);
                     tl.placeholder.setHidden(true);
                     tl.icon.setHidden(true);
@@ -1068,7 +1097,7 @@ impl SwitcherView {
                             let t: &CFType = icon;
                             // SAFETY: a CGImage is valid layer contents.
                             unsafe { tl.icon.setContents(Some(t.as_ref())) };
-                            tl.icon.setOpacity(if tile.minimized { 0.55 } else { 1.0 });
+                            tl.icon.setOpacity(icon_alpha(tile) as f32);
                             tl.icon.setHidden(false);
                         }
                         None => {
@@ -1121,6 +1150,7 @@ impl SwitcherView {
                 labels.get(&key);
             }
             tl.label.setFrame(frame(lr));
+            tl.label.setOpacity(if tile.closed { CLOSED_LABEL_ALPHA as f32 } else { 1.0 });
             tl.label.setHidden(false);
         }
         drop(labels);
@@ -1303,7 +1333,7 @@ impl SwitcherView {
             }
 
             let area = thumb_area(r, th);
-            let alpha = if tile.minimized { 0.45 } else { 1.0 };
+            let alpha = thumb_alpha(tile);
             let content = match &tile.thumbnail {
                 // A thumbnail layer shows it (with its badge): nothing to draw here.
                 Some(img) if layers => thumb_rect(area, img, tile.aspect),
@@ -1327,7 +1357,7 @@ impl SwitcherView {
                     if let Some(icon) = &tile.icon {
                         let s = (fr.w.min(fr.h) * 0.56).min(96.0).round();
                         let ir = Rect::new((fr.cx() - s / 2.0).round(), (fr.cy() - s / 2.0).round(), s, s);
-                        draw_image(icon, ir, if tile.minimized { 0.55 } else { 1.0 });
+                        draw_image(icon, ir, icon_alpha(tile));
                     }
                     fr
                 }
@@ -1728,6 +1758,22 @@ impl Switcher {
         self.view.sync_tree(Some(idx), None);
     }
 
+    /// Mark tile `idx` as closed (its window is gone): faded in place, same layout.
+    pub fn set_closed(&self, idx: usize) {
+        {
+            let st = &mut *self.view.ivars().state.borrow_mut();
+            let Some(t) = st.tiles.get_mut(idx) else { return };
+            if t.closed {
+                return;
+            }
+            t.closed = true;
+            if !self.view.ivars().use_layers.get() {
+                self.view.invalidate_tile(st, idx);
+            }
+        }
+        self.view.sync_tree(Some(idx), None);
+    }
+
     /// Whether tile `idx` currently has a thumbnail image.
     pub fn has_thumbnail(&self, idx: usize) -> bool {
         self.view.ivars().state.borrow().tiles.get(idx).is_some_and(|t| t.thumbnail.is_some())
@@ -1835,16 +1881,17 @@ impl Switcher {
         }
     }
 
-    /// Index of the tile above the selected one in the grid (clamps on the top row).
+    /// Index of the open window's tile above the selected one in the grid (clamps on the top row).
     pub fn index_above(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, -1)
+        st.layout.vertical_neighbor(st.selected, -1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
-    /// Index of the tile below the selected one in the grid (clamps on the bottom row).
+    /// Index of the open window's tile below the selected one in the grid (clamps on the bottom
+    /// row).
     pub fn index_below(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, 1)
+        st.layout.vertical_neighbor(st.selected, 1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
     /// Render the current panel contents to a PNG at backing resolution. The live
@@ -1987,13 +2034,13 @@ mod tests {
         let l = compute_layout(&[], 1000.0, 800.0);
         assert!(l.tiles.is_empty());
         assert_eq!(l.hit_test(10.0, 10.0), None);
-        assert_eq!(l.vertical_neighbor(0, 1), 0);
+        assert_eq!(l.vertical_neighbor(0, 1, |_| false), 0);
         let l = compute_layout(&[(1.5, 0)], 1000.0, 800.0);
         assert_eq!(l.rows, vec![vec![0]]);
-        assert_eq!(l.vertical_neighbor(0, -1), 0);
-        assert_eq!(l.vertical_neighbor(0, 1), 0);
+        assert_eq!(l.vertical_neighbor(0, -1, |_| false), 0);
+        assert_eq!(l.vertical_neighbor(0, 1, |_| false), 0);
         // Out-of-range index clamps instead of panicking.
-        assert_eq!(l.vertical_neighbor(9, 1), 0);
+        assert_eq!(l.vertical_neighbor(9, 1, |_| false), 0);
     }
 
     #[test]
@@ -2004,16 +2051,33 @@ mod tests {
         let max_w = 2.0 * PANEL_PAD + 4.0 * seg + 3.0 * GROUP_GAP + 1.0;
         let l = compute_layout(&it, max_w, 5000.0);
         assert_eq!(l.rows, vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8]]);
-        assert_eq!(l.vertical_neighbor(1, 1), 5);
-        assert_eq!(l.vertical_neighbor(5, -1), 1);
-        assert_eq!(l.vertical_neighbor(1, -1), 1); // top row clamps
-        assert_eq!(l.vertical_neighbor(8, 1), 8); // bottom row clamps
+        assert_eq!(l.vertical_neighbor(1, 1, |_| false), 5);
+        assert_eq!(l.vertical_neighbor(5, -1, |_| false), 1);
+        assert_eq!(l.vertical_neighbor(1, -1, |_| false), 1); // top row clamps
+        assert_eq!(l.vertical_neighbor(8, 1, |_| false), 8); // bottom row clamps
         // Last row (1 tile, centered) maps up to a middle column.
-        let up = l.vertical_neighbor(8, -1);
+        let up = l.vertical_neighbor(8, -1, |_| false);
         assert!(up == 5 || up == 6, "got {up}");
         // From the edges of row 1 down to the lone centered tile.
-        assert_eq!(l.vertical_neighbor(4, 1), 8);
-        assert_eq!(l.vertical_neighbor(7, 1), 8);
+        assert_eq!(l.vertical_neighbor(4, 1, |_| false), 8);
+        assert_eq!(l.vertical_neighbor(7, 1, |_| false), 8);
+    }
+
+    #[test]
+    fn up_down_navigation_passes_over_closed_tiles() {
+        let it = items(&[1; 9], 1.6);
+        let th = BASE_THUMB_H;
+        let seg = 2.0 * GROUP_PAD + tile_w(1.6, th);
+        let max_w = 2.0 * PANEL_PAD + 4.0 * seg + 3.0 * GROUP_GAP + 1.0;
+        let l = compute_layout(&it, max_w, 5000.0);
+        assert_eq!(l.rows, vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8]]);
+        // The nearest tile below is closed: the next nearest open one in that row.
+        let n = l.vertical_neighbor(1, 1, |i| i == 5);
+        assert!(n == 4 || n == 6, "got {n}");
+        // A row with only closed tiles is passed over.
+        assert_eq!(l.vertical_neighbor(1, 1, |i| (4..8).contains(&i)), 8);
+        // No open tile in that direction: stay.
+        assert_eq!(l.vertical_neighbor(1, 1, |i| i >= 4), 1);
     }
 
     #[test]
