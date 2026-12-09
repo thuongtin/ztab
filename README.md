@@ -40,7 +40,9 @@ It switches between *windows*, not apps.
   the panel is at most 1600 pt wide.
 - **Many windows**: thumbnails shrink only down to 80 pt high; rows that still do not fit scroll
   (the selection keeps its row in view, the trackpad or mouse wheel scrolls, a thin bar on the
-  right shows where you are). The panel keeps its size while it scrolls.
+  right shows where you are). Scrolling the selection out of view selects the nearest window
+  still in view, so releasing the shortcut switches to what the panel shows. The panel keeps its
+  size while it scrolls.
 - **Minimized windows, hidden apps, other Spaces and full-screen windows** are listed and can be
   switched to (restored / unhidden / Space switched; see the limitations for Spaces). A window is
   captured when it loses focus, so a minimized window shows a real thumbnail.

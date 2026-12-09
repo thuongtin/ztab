@@ -342,6 +342,28 @@ impl Layout {
         }
     }
 
+    /// The open tile to select when the panel scrolls to `first` and the selected tile `idx` is out
+    /// of view: in the visible row nearest to `idx`'s row (the next ones when a row has only
+    /// tiles `skip` names), the one whose horizontal center is closest to `idx`'s. `None` when
+    /// `idx` is in view or every tile in view is skipped.
+    pub fn in_view_for(&self, first: usize, idx: usize, skip: impl Fn(usize) -> bool) -> Option<usize> {
+        let first = first.min(self.max_first_row());
+        let &row = self.tile_row.get(idx)?;
+        let last = (first + self.visible_rows.max(1)).min(self.rows.len()) - 1;
+        if (first..=last).contains(&row) {
+            return None;
+        }
+        let cx = self.tiles[idx].cx();
+        let order: Vec<usize> = if row < first { (first..=last).collect() } else { (first..=last).rev().collect() };
+        order.into_iter().find_map(|r| {
+            self.rows[r]
+                .iter()
+                .copied()
+                .filter(|&i| !skip(i))
+                .min_by(|&a, &b| (self.tiles[a].cx() - cx).abs().total_cmp(&(self.tiles[b].cx() - cx).abs()))
+        })
+    }
+
     /// What the panel shows with `first` as its first visible row: the visible rows moved up into
     /// the panel, every other tile an empty rect at the origin (hit by nothing, drawn by nothing),
     /// the other rows' group backgrounds left out. `rows` and `tile_row` stay as they are.
@@ -1430,19 +1452,32 @@ impl SwitcherView {
         }
     }
 
-    /// Move the first visible row by `delta` rows (clamped), without changing the selection.
+    /// Move the first visible row by `delta` rows (clamped). When that moves the selected tile out
+    /// of view, an open tile in view takes the selection (through the hover callback, the
+    /// session's selection path): releasing the shortcut switches to the window the panel shows
+    /// as selected. When every tile in view is closed, the panel does not scroll.
     fn scroll_rows(&self, delta: isize) {
-        {
+        let pick = {
             let mut st = self.ivars().state.borrow_mut();
             let first = st.first_row.saturating_add_signed(delta).min(st.full.max_first_row());
             if first == st.first_row {
                 return;
             }
+            let tiles = &st.tiles;
+            let pick = st.full.in_view_for(first, st.selected, |i| tiles.get(i).is_some_and(|t| t.closed));
+            if pick.is_none() && st.full.first_row_showing(first, st.selected) != first {
+                return;
+            }
             st.first_row = first;
             st.layout = st.full.scrolled(first);
             st.hovered = None;
-        }
+            pick
+        };
         self.redisplay();
+        if let Some(i) = pick {
+            let cb = self.ivars().on_hover.clone();
+            cb(i);
+        }
     }
 
     fn index_at(&self, event: &NSEvent) -> Option<usize> {
@@ -1917,12 +1952,14 @@ impl Switcher {
                 return;
             }
             let idx = idx.min(st.tiles.len() - 1);
-            if idx == st.selected {
+            let old = st.selected;
+            // An unchanged selection may still be out of view (scrolled away with the wheel, then
+            // Up on the top row): bring it back.
+            let first = st.full.first_row_showing(st.first_row, idx);
+            if idx == old && first == st.first_row {
                 return;
             }
-            let old = st.selected;
             st.selected = idx;
-            let first = st.full.first_row_showing(st.first_row, idx);
             if first != st.first_row {
                 // Scrolls: everything moves.
                 st.first_row = first;
@@ -2327,6 +2364,31 @@ mod tests {
         assert_eq!(l.first_row_showing(l.max_first_row(), in_row(last)), l.max_first_row());
         // Out-of-range inputs clamp.
         assert_eq!(l.first_row_showing(usize::MAX, usize::MAX), l.max_first_row());
+    }
+
+    #[test]
+    fn scrolling_the_selection_away_picks_an_open_tile_in_view() {
+        let it = items(&[40, 30, 20, 20, 10], 1.6);
+        let (mw, mh) = panel_limits(1512.0, 945.0);
+        let l = compute_layout(&it, mw, mh);
+        let shown = l.visible_rows;
+        let none = |_: usize| false;
+        let sel = l.rows[0][0];
+        // Still in view: nothing to pick.
+        assert_eq!(l.in_view_for(0, sel, none), None);
+        // Scrolled down one row: the nearest tile in the new top row, by horizontal center.
+        let pick = l.in_view_for(1, sel, none).unwrap();
+        assert_eq!(l.tile_row[pick], 1);
+        let d = |i: usize| (l.tiles[i].cx() - l.tiles[sel].cx()).abs();
+        assert!(l.rows[1].iter().all(|&i| d(pick) <= d(i)));
+        // Scrolled up past a selection in the last row: the new bottom row.
+        let low = *l.rows.last().unwrap().first().unwrap();
+        assert_eq!(l.tile_row[l.in_view_for(0, low, none).unwrap()], shown - 1);
+        // A row whose tiles are all closed is passed over; all closed: nothing.
+        let row1: Vec<usize> = l.rows[1].clone();
+        let pick = l.in_view_for(1, sel, |i| row1.contains(&i)).unwrap();
+        assert_eq!(l.tile_row[pick], 2);
+        assert_eq!(l.in_view_for(1, sel, |_| true), None);
     }
 
     #[test]
