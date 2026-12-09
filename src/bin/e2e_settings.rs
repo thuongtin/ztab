@@ -5,9 +5,11 @@
 //!  A) the window opens from the status menu ("Settings…"): ZTab becomes the active app and the
 //!     window is in front;
 //!  B) the window behaves like any window in the switcher: with it key, ⌥Tab lists it as the
-//!     current window and preselects the next app's most recent window (scratch Finder window A;
-//!     the Settings window is ZTab's only window); a quick ⌥Tab goes to A; from A, the Settings
-//!     window comes right after all of Finder's windows, and stepping there switches back to it;
+//!     current window and preselects the window after it: ZTab's Set up window when a first
+//!     launch that asks about start at login left it open (ZTab's windows come together), and a
+//!     quick ⌥Tab goes there and a second one back; else the next app's most recent window
+//!     (scratch Finder window A), and a quick ⌥Tab goes to A. From A, the Settings window comes
+//!     right after all of Finder's windows, and stepping there switches back to it;
 //!  C) show delay: the slider set to 0 ms (mouse click at its left end) shows the panel at once,
 //!     300 ms (right end) shows it after 300 ms and not for a 200 ms hold;
 //!  D) recorder: while it captures, ⌥Tab does not open the switcher (it is recorded instead); a
@@ -270,6 +272,18 @@ fn settings_wid(pid: i32) -> Option<u32> {
         .iter()
         .filter_map(|d| windows::parse_cg(d))
         .find(|(_, p, layer, _, _, name)| *p == pid && *layer == 0 && name.as_deref() == Some(TITLE))
+        .map(|(wid, ..)| wid)
+}
+
+/// ZTab's Set up window id, while it is on screen: open at a first launch that asks about start
+/// at login (`FirstLaunch::Ask`), so it is ZTab's other window during the suite.
+fn setup_wid(pid: i32) -> Option<u32> {
+    windows::cg_window_list(CGWindowListOption::OptionOnScreenOnly)
+        .iter()
+        .filter_map(|d| windows::parse_cg(d))
+        .find(|(_, p, layer, _, _, name)| {
+            *p == pid && *layer == 0 && name.as_deref() == Some(ztab::setup_window::WINDOW_TITLE)
+        })
         .map(|(wid, ..)| wid)
 }
 
@@ -794,6 +808,14 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         format!("all={rec_all:?} same={rec_same:?} delay={delay_label:?}"),
     );
 
+    // ZTab's other window: the Set up window, open when the first launch asks about start at
+    // login. ZTab's windows come together (the same app first), so it is the window right after
+    // the Settings window, and closing the Settings window gives it the focus. Without it the
+    // Settings window is ZTab's only window and the window after it is the next app's, A.
+    let setup = setup_wid(pid);
+    out.note(format!("ZTab's Set up window: {setup:?}"));
+    let after_sw = setup.unwrap_or(a);
+
     // B) Own window in the switcher.
     let (open, shown, _) = hold_and_cancel(OPTION, OPT, TAB, 500);
     let open_s = open.clone().unwrap_or_default();
@@ -801,17 +823,31 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let selected: Option<u32> = open_s.split(" wid=").nth(1).and_then(|m| m.split(' ').next()?.parse().ok());
     let listed =
         shown.as_deref().is_some_and(|l| l.contains(&format!("tiles={sw}:")) || l.contains(&format!(";{sw}:")));
-    // The Settings window is ZTab's only window: the window after it is the next app's most
-    // recent one, A.
     out.check(
-        "B/listed as the current window, the next app's most recent window (A) preselected",
-        open_s.contains("current=Some(") && mru_first == Some(sw) && selected == Some(a) && listed,
+        "B/listed as the current window, the window after it (the Set up window if open, else the next app's most recent, A) preselected",
+        open_s.contains("current=Some(") && mru_first == Some(sw) && selected == Some(after_sw) && listed,
         format!(
-            "mru_first={mru_first:?} selected={selected:?} listed={listed} open={:?}",
+            "mru_first={mru_first:?} selected={selected:?} (want {after_sw}) listed={listed} open={:?}",
             open_s.chars().take(220).collect::<String>()
         ),
     );
-    let c1 = quick_tap(OPTION, OPT, TAB);
+    // With the Set up window open, a quick ⌥Tab goes to it and a second one comes back to the
+    // Settings window (keeping it ZTab's most recent window); then stepping takes the switcher on
+    // to A (Finder's `open` may make a new window instead of fronting A).
+    let mut c0 = Vec::new();
+    if let Some(su) = setup {
+        let to_setup = quick_tap(OPTION, OPT, TAB);
+        let in_setup = wait_for(2.0, || (top_any().map(|x| x.0) == Some(su)).then_some(()));
+        let back = quick_tap(OPTION, OPT, TAB);
+        let in_sw = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw)).then_some(()));
+        out.check(
+            "B/quick ⌥Tab from the Settings window goes to the Set up window and back",
+            to_setup == vec![su] && in_setup.is_some() && back == vec![sw] && in_sw.is_some(),
+            format!("commits {to_setup:?} then {back:?}; front {:?}", top_any()),
+        );
+        c0 = step_to(OPTION, OPT, TAB, a).0;
+    }
+    let c1 = if setup.is_some() { c0 } else { quick_tap(OPTION, OPT, TAB) };
     let f1 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
     // Back from A: Finder's other windows (the user's own, if any) come first, then ZTab's
     // Settings window, the next app's most recent window. Step to it.
@@ -953,16 +989,25 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         format!("opened={opened} tab_events_at_session={passed} front={:?}", top_any()),
     );
     // To the Settings window by stepping with F18 (Finder's other windows come first), then a
-    // quick ⌃F18 from it (ZTab's only window) goes to the next app's most recent window, A.
+    // quick ⌃F18 from it goes to the window after it: ZTab's Set up window when it is open, else
+    // the next app's most recent window, A.
     let (c1, _, idx) = step_to(CONTROL, CTRL, F18, sw);
     let f1 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw) && frontmost_pid() == Some(pid)).then_some(()));
     let c2 = quick_tap(CONTROL, CTRL, F18);
-    let f2 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(()));
+    let f2 = wait_for(2.0, || (top_any().map(|x| x.0) == Some(after_sw)).then_some(()));
     out.check(
-        "E/⌃F18 steps to the Settings window; a quick ⌃F18 (⌃ released) goes back to A",
-        c1 == vec![sw] && f1.is_some() && c2 == vec![a] && f2.is_some(),
-        format!("commits {c1:?} (Settings window at index {idx:?}) then {c2:?}; front {:?}", top_any()),
+        "E/⌃F18 steps to the Settings window; a quick ⌃F18 (⌃ released) goes to the window after it (the Set up window if open, else A)",
+        c1 == vec![sw] && f1.is_some() && c2 == vec![after_sw] && f2.is_some(),
+        format!("commits {c1:?} (Settings window at index {idx:?}) then {c2:?} (want {after_sw}); front {:?}", top_any()),
     );
+    // The rest starts from A, as without the Set up window: step there.
+    if setup.is_some() {
+        let c = step_to(CONTROL, CTRL, F18, a).0;
+        if wait_for(2.0, || (top_any().map(|x| x.0) == Some(a)).then_some(())).is_none() {
+            out.check("E/A back in front", false, format!("commits {c:?} front {:?}", top_any()));
+            return;
+        }
+    }
 
     // F) Restore defaults (AXPress works with the window in the background).
     let pressed = ui.press("ztab.restore");
@@ -1079,7 +1124,8 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
         ),
     );
 
-    // H) Close the window while it is key: the focus goes back to A.
+    // H) Close the window while it is key: the focus goes to ZTab's Set up window when it is
+    // open (it stays open after the question is answered in G), else back to A.
     let (c, _, _) = step_to(OPTION, OPT, TAB, sw);
     let key = wait_for(2.0, || (top_any().map(|x| x.0) == Some(sw) && frontmost_pid() == Some(pid)).then_some(()));
     if key.is_none() {
@@ -1090,14 +1136,24 @@ fn run(out: &mut Out, pid: i32, ui: &Ui, sdir: &str, dir_a: &str, fl: &FirstLaun
     let close = ui.window().and_then(|w| attr(&w, "AXCloseButton")).and_then(|v| v.downcast::<AXUIElement>().ok());
     let pressed = close.as_deref().map(press);
     let gone = wait_for(2.0, || settings_wid(pid).is_none().then_some(()));
-    let back = wait_for(2.0, || (top_any().map(|x| x.0) == Some(a) && frontmost_pid() != Some(pid)).then_some(()));
-    let logged = lines_with(t, "settings window closed: focusing");
+    let back = wait_for(2.0, || {
+        let top = top_any().map(|x| x.0);
+        match setup {
+            Some(su) => (top == Some(su) && frontmost_pid() == Some(pid)).then_some(()),
+            None => (top == Some(a) && frontmost_pid() != Some(pid)).then_some(()),
+        }
+    });
+    let logged = match setup {
+        Some(_) => lines_with(t, "settings window closed: the Set up window gets the focus"),
+        None => lines_with(t, "settings window closed: focusing"),
+    };
+    let logged_ok = match setup {
+        Some(_) => !logged.is_empty(),
+        None => logged.iter().any(|l| l.contains(&format!("wid={a} "))),
+    };
     out.check(
-        "H/closing it gives the focus back to the most recent window (A)",
-        pressed == Some(AXError::Success)
-            && gone.is_some()
-            && back.is_some()
-            && logged.iter().any(|l| l.contains(&format!("wid={a} "))),
+        "H/closing it gives the focus to ZTab's Set up window if open, else back to the most recent window (A)",
+        pressed == Some(AXError::Success) && gone.is_some() && back.is_some() && logged_ok,
         format!(
             "press={pressed:?} gone={} front={:?} frontmost_pid={:?} log={logged:?}",
             gone.is_some(),
