@@ -296,26 +296,27 @@ impl Layout {
         self.tiles.iter().position(|r| r.contains(x, y))
     }
 
-    /// Tile in the row above (`dir = -1`) or below (`dir = 1`) whose horizontal
-    /// center is closest to that of `idx`. Clamps: returns `idx` on the first/last row.
-    pub fn vertical_neighbor(&self, idx: usize, dir: isize) -> usize {
+    /// Tile in the row above (`dir = -1`) or below (`dir = 1`) whose horizontal center is
+    /// closest to that of `idx`, leaving out the tiles `skip` names (closed windows); a row with
+    /// only skipped tiles is passed over. Clamps: returns `idx` when there is no such tile.
+    pub fn vertical_neighbor(&self, idx: usize, dir: isize, skip: impl Fn(usize) -> bool) -> usize {
         if idx >= self.tiles.len() {
             return idx.min(self.tiles.len().saturating_sub(1));
         }
-        let row = self.tile_row[idx] as isize + dir;
-        if row < 0 || row as usize >= self.rows.len() {
-            return idx;
-        }
         let cx = self.tiles[idx].cx();
-        self.rows[row as usize]
-            .iter()
-            .copied()
-            .min_by(|&a, &b| {
+        let mut row = self.tile_row[idx] as isize + dir;
+        while row >= 0 && (row as usize) < self.rows.len() {
+            let best = self.rows[row as usize].iter().copied().filter(|&i| !skip(i)).min_by(|&a, &b| {
                 let da = (self.tiles[a].cx() - cx).abs();
                 let db = (self.tiles[b].cx() - cx).abs();
-                da.partial_cmp(&db).unwrap()
-            })
-            .unwrap_or(idx)
+                da.total_cmp(&db)
+            });
+            if let Some(i) = best {
+                return i;
+            }
+            row += dir;
+        }
+        idx
     }
 }
 
@@ -1880,16 +1881,17 @@ impl Switcher {
         }
     }
 
-    /// Index of the tile above the selected one in the grid (clamps on the top row).
+    /// Index of the open window's tile above the selected one in the grid (clamps on the top row).
     pub fn index_above(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, -1)
+        st.layout.vertical_neighbor(st.selected, -1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
-    /// Index of the tile below the selected one in the grid (clamps on the bottom row).
+    /// Index of the open window's tile below the selected one in the grid (clamps on the bottom
+    /// row).
     pub fn index_below(&self) -> usize {
         let st = self.view.ivars().state.borrow();
-        st.layout.vertical_neighbor(st.selected, 1)
+        st.layout.vertical_neighbor(st.selected, 1, |i| st.tiles.get(i).is_some_and(|t| t.closed))
     }
 
     /// Render the current panel contents to a PNG at backing resolution. The live
@@ -2032,13 +2034,13 @@ mod tests {
         let l = compute_layout(&[], 1000.0, 800.0);
         assert!(l.tiles.is_empty());
         assert_eq!(l.hit_test(10.0, 10.0), None);
-        assert_eq!(l.vertical_neighbor(0, 1), 0);
+        assert_eq!(l.vertical_neighbor(0, 1, |_| false), 0);
         let l = compute_layout(&[(1.5, 0)], 1000.0, 800.0);
         assert_eq!(l.rows, vec![vec![0]]);
-        assert_eq!(l.vertical_neighbor(0, -1), 0);
-        assert_eq!(l.vertical_neighbor(0, 1), 0);
+        assert_eq!(l.vertical_neighbor(0, -1, |_| false), 0);
+        assert_eq!(l.vertical_neighbor(0, 1, |_| false), 0);
         // Out-of-range index clamps instead of panicking.
-        assert_eq!(l.vertical_neighbor(9, 1), 0);
+        assert_eq!(l.vertical_neighbor(9, 1, |_| false), 0);
     }
 
     #[test]
@@ -2049,16 +2051,33 @@ mod tests {
         let max_w = 2.0 * PANEL_PAD + 4.0 * seg + 3.0 * GROUP_GAP + 1.0;
         let l = compute_layout(&it, max_w, 5000.0);
         assert_eq!(l.rows, vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8]]);
-        assert_eq!(l.vertical_neighbor(1, 1), 5);
-        assert_eq!(l.vertical_neighbor(5, -1), 1);
-        assert_eq!(l.vertical_neighbor(1, -1), 1); // top row clamps
-        assert_eq!(l.vertical_neighbor(8, 1), 8); // bottom row clamps
+        assert_eq!(l.vertical_neighbor(1, 1, |_| false), 5);
+        assert_eq!(l.vertical_neighbor(5, -1, |_| false), 1);
+        assert_eq!(l.vertical_neighbor(1, -1, |_| false), 1); // top row clamps
+        assert_eq!(l.vertical_neighbor(8, 1, |_| false), 8); // bottom row clamps
         // Last row (1 tile, centered) maps up to a middle column.
-        let up = l.vertical_neighbor(8, -1);
+        let up = l.vertical_neighbor(8, -1, |_| false);
         assert!(up == 5 || up == 6, "got {up}");
         // From the edges of row 1 down to the lone centered tile.
-        assert_eq!(l.vertical_neighbor(4, 1), 8);
-        assert_eq!(l.vertical_neighbor(7, 1), 8);
+        assert_eq!(l.vertical_neighbor(4, 1, |_| false), 8);
+        assert_eq!(l.vertical_neighbor(7, 1, |_| false), 8);
+    }
+
+    #[test]
+    fn up_down_navigation_passes_over_closed_tiles() {
+        let it = items(&[1; 9], 1.6);
+        let th = BASE_THUMB_H;
+        let seg = 2.0 * GROUP_PAD + tile_w(1.6, th);
+        let max_w = 2.0 * PANEL_PAD + 4.0 * seg + 3.0 * GROUP_GAP + 1.0;
+        let l = compute_layout(&it, max_w, 5000.0);
+        assert_eq!(l.rows, vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8]]);
+        // The nearest tile below is closed: the next nearest open one in that row.
+        let n = l.vertical_neighbor(1, 1, |i| i == 5);
+        assert!(n == 4 || n == 6, "got {n}");
+        // A row with only closed tiles is passed over.
+        assert_eq!(l.vertical_neighbor(1, 1, |i| (4..8).contains(&i)), 8);
+        // No open tile in that direction: stay.
+        assert_eq!(l.vertical_neighbor(1, 1, |i| i >= 4), 1);
     }
 
     #[test]

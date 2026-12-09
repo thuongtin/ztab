@@ -1054,7 +1054,8 @@ impl State {
     }
 
     fn on_hover(&self, idx: usize) {
-        if self.active.get() {
+        // A closed window's tile never takes the selection (committing it would switch nowhere).
+        if self.active.get() && !self.closed.borrow().contains(&idx) {
             self.select(idx);
         }
     }
