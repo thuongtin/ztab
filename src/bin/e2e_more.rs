@@ -12,9 +12,7 @@
 //!     Finder windows: same-2 -> same-1 -> same-2).
 //! Usage: `open -W -n -g <bundle> --args <out.txt> <scratch-dir>`.
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::io::Write;
 use std::process::Command;

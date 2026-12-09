@@ -657,7 +657,6 @@ impl WindowModel {
     /// Diagnostics: the background CG list as (wid, pid, on-screen rank, (on a visible Space, on
     /// any Space)).
     #[doc(hidden)]
-    #[allow(dead_code)]
     pub fn debug_cg_rows(&self) -> Vec<DebugCgRow> {
         self.shared.cg().rows.iter().map(|r| (r.wid, r.pid, r.on_rank, r.space)).collect()
     }
@@ -1014,7 +1013,7 @@ fn pick_current(
 /// and the next app's first window is the one the tap lands on). `minimized_at`: the model's
 /// `seq` when each minimized window was minimized (see `WinRec::min_seq`). Returns (windows,
 /// current, mru) with indices into the returned windows; `mru` is the plain MRU order.
-pub(crate) fn order_mru(
+pub fn order_mru(
     mut wins: Vec<WinInfo>,
     current: Option<usize>,
     used: &HashMap<u32, u64>,

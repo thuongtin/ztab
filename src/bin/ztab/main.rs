@@ -15,18 +15,6 @@
 //! (thumbnail refresh, the model's safety-net rescans) pauses while nobody can see the screen or
 //! the user is away, and the periodic timers slow down meanwhile.
 
-mod health;
-mod hotkey;
-mod model;
-mod reopen;
-mod settings;
-mod settings_window;
-mod setup;
-mod setup_window;
-mod sysstate;
-mod thumbs;
-mod ui;
-mod windows;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
@@ -53,6 +41,8 @@ use objc2_core_foundation::{CFAbsoluteTimeGetCurrent, CFRunLoop, CFRunLoopTimer,
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationName, NSOperationQueue, NSString, NSTimer,
 };
+
+use ztab::{health, hotkey, model, reopen, settings, settings_window, setup, setup_window, sysstate, thumbs, ui, windows};
 
 use hotkey::{Binding, Hotkey, HotkeyEvent, HotkeyHandle, Mods, Which};
 use model::{ModelEvent, OwnWindow, Snapshot, WindowModel};

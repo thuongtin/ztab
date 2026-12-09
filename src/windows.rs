@@ -57,12 +57,11 @@ pub struct WinInfo {
     pub z_index: usize,
     /// AX element of the window, when Accessibility is granted and the app listed it
     /// (crate-visible so the window model can attach its cached handle).
-    pub(crate) ax: Option<CFRetained<AXUIElement>>,
+    pub ax: Option<CFRetained<AXUIElement>>,
 }
 
 impl WinInfo {
     /// Whether an AX element is attached (needed for AXRaise / unminimize).
-    #[allow(dead_code)]
     pub fn has_ax(&self) -> bool {
         self.ax.is_some()
     }
@@ -233,7 +232,7 @@ fn cf_string(v: Option<&CFType>) -> Option<String> {
     Some(v?.downcast_ref::<CFString>()?.to_string())
 }
 
-pub(crate) fn cg_window_list(option: CGWindowListOption) -> Vec<CFRetained<CfDict>> {
+pub fn cg_window_list(option: CGWindowListOption) -> Vec<CFRetained<CfDict>> {
     let Some(arr) = CGWindowListCopyWindowInfo(option, 0) else { return Vec::new() };
     // SAFETY: CGWindowListCopyWindowInfo returns a CFArray of CFDictionary<CFString, CFType>.
     let arr: CFRetained<CFArray<CfDict>> = unsafe { CFRetained::cast_unchecked(arr) };
@@ -242,8 +241,7 @@ pub(crate) fn cg_window_list(option: CGWindowListOption) -> Vec<CFRetained<CfDic
 
 /// Window ids only (`CGWindowListCreate`), front to back. About 10x cheaper than
 /// `CGWindowListCopyWindowInfo` because no dictionaries are built.
-#[allow(dead_code)] // used by model.rs
-pub(crate) fn cg_window_ids(option: CGWindowListOption) -> Vec<u32> {
+pub fn cg_window_ids(option: CGWindowListOption) -> Vec<u32> {
     let Some(arr) = objc2_core_graphics::CGWindowListCreate(option, 0) else { return Vec::new() };
     // SAFETY: CGWindowListCreate returns a CFArray whose values are CGWindowIDs stored directly in
     // the pointer-sized slots (NULL callbacks), so each value is read as an integer.
@@ -252,8 +250,7 @@ pub(crate) fn cg_window_ids(option: CGWindowListOption) -> Vec<u32> {
 
 /// CG descriptions of specific windows (`CGWindowListCreateDescriptionFromArray`). Windows that no
 /// longer exist are omitted.
-#[allow(dead_code)] // used by model.rs
-pub(crate) fn cg_describe(wids: &[u32]) -> Vec<CFRetained<CfDict>> {
+pub fn cg_describe(wids: &[u32]) -> Vec<CFRetained<CfDict>> {
     if wids.is_empty() {
         return Vec::new();
     }
@@ -275,14 +272,14 @@ pub(crate) fn cg_describe(wids: &[u32]) -> Vec<CFRetained<CfDict>> {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-pub(crate) struct AppMeta {
+pub struct AppMeta {
     pub(crate) name: String,
     pub(crate) bundle_id: Option<String>,
     pub(crate) hidden: bool,
 }
 
-pub(crate) struct CgWin {
-    pub(crate) wid: u32,
+pub struct CgWin {
+    pub wid: u32,
     pub(crate) pid: i32,
     pub(crate) bounds: (f64, f64, f64, f64),
     pub(crate) name: Option<String>,
@@ -300,7 +297,7 @@ struct AxWin {
 }
 
 /// Regular (Dock) apps except this process and the Dock, from NSWorkspace (no IPC to the apps).
-pub(crate) fn regular_apps() -> HashMap<i32, AppMeta> {
+pub fn regular_apps() -> HashMap<i32, AppMeta> {
     let me = std::process::id() as i32;
     let mut out = HashMap::new();
     let ws = NSWorkspace::sharedWorkspace();
@@ -325,7 +322,7 @@ pub(crate) fn regular_apps() -> HashMap<i32, AppMeta> {
 /// (wid, pid, layer, bounds, alpha, name) of one CG window dictionary.
 pub(crate) type CgFields = (u32, i32, i64, (f64, f64, f64, f64), f64, Option<String>);
 
-pub(crate) fn parse_cg(d: &CfDict) -> Option<CgFields> {
+pub fn parse_cg(d: &CfDict) -> Option<CgFields> {
     unsafe {
         let wid = num_i64(dict_get(d, kCGWindowNumber))? as u32;
         let pid = num_i64(dict_get(d, kCGWindowOwnerPID))? as i32;
@@ -343,7 +340,7 @@ pub(crate) fn parse_cg(d: &CfDict) -> Option<CgFields> {
 }
 
 /// Collect layer-0, big-enough windows of regular apps, with on-screen and global ranks.
-pub(crate) fn cg_candidates(apps: &HashMap<i32, AppMeta>) -> Vec<CgWin> {
+pub fn cg_candidates(apps: &HashMap<i32, AppMeta>) -> Vec<CgWin> {
     let mut onscreen_rank: HashMap<u32, usize> = HashMap::new();
     let on = cg_window_list(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements);
     for d in &on {
@@ -374,7 +371,7 @@ pub(crate) fn cg_candidates(apps: &HashMap<i32, AppMeta>) -> Vec<CgWin> {
     out
 }
 
-pub(crate) fn ax_attr(el: &AXUIElement, attr: &str) -> Option<CFRetained<CFType>> {
+pub fn ax_attr(el: &AXUIElement, attr: &str) -> Option<CFRetained<CFType>> {
     ax_attr_res(el, attr).ok()
 }
 
@@ -395,7 +392,6 @@ pub(crate) fn ax_attr_res(el: &AXUIElement, attr: &str) -> Result<CFRetained<CFT
 
 /// Whether AX window elements can be mapped to CGWindowIDs at all (`_AXUIElementGetWindow` is
 /// available). Without it, a focused window that has no id is not evidence of "no focused window".
-#[allow(dead_code)] // used by model.rs
 pub(crate) fn can_map_window_ids() -> bool {
     hi().get_window.is_some()
 }
@@ -451,7 +447,6 @@ pub(crate) struct AxAttrs {
     pub(crate) title: Option<String>,
     pub(crate) subrole: Option<String>,
     pub(crate) minimized: Option<bool>,
-    #[allow(dead_code)] // used by model.rs
     pub(crate) role: Option<String>,
 }
 
@@ -606,7 +601,7 @@ fn ax_windows_parallel(jobs: HashMap<i32, Vec<u32>>) -> HashMap<i32, Option<Hash
 }
 
 /// SkyLight main connection id (None if the SPI is unavailable).
-pub(crate) fn main_cid() -> Option<c_int> {
+pub fn main_cid() -> Option<c_int> {
     sky().main_connection_id.map(|f| unsafe { f() })
 }
 
@@ -657,7 +652,7 @@ pub(crate) fn is_window_subrole(s: &str) -> bool {
 
 /// Space membership of each candidate: (on a visible Space, on any Space). On-screen windows are
 /// on a visible Space by definition, so the SkyLight query only runs for off-screen ones.
-pub(crate) fn space_membership(cands: &[CgWin]) -> Vec<(bool, Option<bool>)> {
+pub fn space_membership(cands: &[CgWin]) -> Vec<(bool, Option<bool>)> {
     let cid = main_cid();
     let mut current: Option<Option<HashSet<i64>>> = None;
     cands
@@ -893,7 +888,6 @@ fn front_window(w: &WinInfo) -> Option<Fronted> {
 static OWN_RAISE: std::sync::OnceLock<fn(u32)> = std::sync::OnceLock::new();
 
 /// Set how switches to ZTab's own windows are finished (see `OWN_RAISE`). Once.
-#[allow(dead_code)] // used by main.rs
 pub fn set_own_window_raiser(f: fn(u32)) {
     let _ = OWN_RAISE.set(f);
 }
@@ -1068,7 +1062,6 @@ pub fn focus_window(w: &WinInfo) -> bool {
 
 /// Diagnostics: focus using only the SkyLight SPI (no AX unminimize / raise).
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn focus_window_without_ax(w: &WinInfo) -> bool {
     focus_impl(w, false)
 }
@@ -1101,7 +1094,6 @@ fn top_window() -> Option<(u32, i32)> {
 
 /// What happened to one [`Focuser::focus`] request (reported from the worker threads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // used by main.rs
 pub enum FocusStage {
     /// The app was fronted. `ok`: SLPS (or the fallback activation) accepted the request; it
     /// means "requested", not "verified frontmost".
@@ -1362,12 +1354,10 @@ type FocusCtxRef = std::sync::Arc<FocusCtx>;
 /// within 3 s), the newest switch is fronted and raised again if the stale window (or its app)
 /// came out on top; this is checked then and 0.5 s later, within 5 s of the newest switch. A
 /// write the app applies even later than that is not covered.
-#[allow(dead_code)] // used by main.rs
 pub struct Focuser {
     ctx: FocusCtxRef,
 }
 
-#[allow(dead_code)] // used by main.rs
 impl Focuser {
     /// Start the focus thread. `report(window, stage, ms since the request)` runs on the worker
     /// threads.
@@ -1432,7 +1422,6 @@ thread_local! {
 
 /// Diagnostics: run the remote-token lookup for `wid` and report (found, elapsed ms).
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn debug_token_lookup(pid: i32, wid: u32) -> (bool, f64) {
     let t = std::time::Instant::now();
     let found = find_ax_element_by_token(pid, wid, std::time::Duration::from_millis(500)).is_some();
@@ -1441,14 +1430,12 @@ pub fn debug_token_lookup(pid: i32, wid: u32) -> (bool, f64) {
 
 /// Diagnostics: step timings of the last `focus_window` call on this thread.
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn last_focus_trace() -> String {
     FOCUS_TRACE.with(|t| t.borrow().clone())
 }
 
 /// Diagnostics: every layer-0 CG window of regular apps with raw rank / Space info.
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn debug_candidates() -> Vec<String> {
     let apps = regular_apps();
     let cid = main_cid();
@@ -1466,7 +1453,6 @@ pub fn debug_candidates() -> Vec<String> {
 
 /// Diagnostics: time each AX per-app query (ms).
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn debug_ax_timing() -> Vec<String> {
     let apps = regular_apps();
     let mut pids: Vec<i32> = cg_candidates(&apps).iter().map(|c| c.pid).collect();
@@ -1490,7 +1476,6 @@ pub fn debug_ax_timing() -> Vec<String> {
 
 /// CGWindowID of the window that has keyboard focus system-wide (AX `AXFocusedApplication` ->
 /// `AXFocusedWindow`). Needs Accessibility; `None` otherwise.
-#[allow(dead_code)]
 pub fn focused_window_id() -> Option<u32> {
     let sys = unsafe { AXUIElement::new_system_wide() };
     unsafe { sys.set_messaging_timeout(AX_TIMEOUT_S) };

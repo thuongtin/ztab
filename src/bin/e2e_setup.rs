@@ -26,9 +26,7 @@
 //!        [--restart] [--expect-launchd] [--settings-dir <dir>] [--dialogs <file>]`, or
 //!        `... --args --snapshot <file>` (writes the on-screen windows and exits).
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::ffi::c_void;
 use std::io::Write;

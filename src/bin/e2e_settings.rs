@@ -43,9 +43,7 @@
 //! Usage: `open -W -n -g <bundle> --args <out.txt> <scratch-dir> <settings-dir>
 //! [--expect-first-launch on|off|kept]`.
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::ffi::c_void;
 use std::io::Write;

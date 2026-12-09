@@ -7,12 +7,8 @@
 //! from <scratch-dir>, a Finder window on a scratch folder, and Calculator is activated if it is
 //! already running. TextEdit is SIGSTOPped for check (c) and always SIGCONTed afterwards.
 
-#[path = "../model.rs"]
-#[allow(dead_code)]
-mod model;
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::model;
+use ztab::windows;
 
 use std::cell::RefCell;
 use std::collections::HashSet;

@@ -2,8 +2,7 @@
 //!   spike_windows <outfile> [--dump]        list windows + timing
 //!   spike_windows <outfile> --focus <wid>   focus a window, then report the frontmost window/app
 //!   spike_windows <outfile> --focus-nth <n> focus the n-th window in z order (0 = frontmost)
-#[path = "../windows.rs"]
-mod windows;
+use ztab::windows;
 
 use std::fmt::Write as _;
 use std::time::Instant;

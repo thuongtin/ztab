@@ -9,7 +9,6 @@
 //!   probing the main dispatch queue (`--stall-period-ms`).
 //! - [`IconPrefetcher`]: loads and rasterises app icons on a worker thread, so the main thread
 //!   only ever wraps a finished bitmap.
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

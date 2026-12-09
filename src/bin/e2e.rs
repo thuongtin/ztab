@@ -3,9 +3,7 @@
 //! `scripts/bundle.sh e2e dist/e2e/ZTab.app` and `open -W -n dist/e2e/ZTab.app --args <out>`).
 //! Requires an unlocked screen and a running ZTab (dist/ZTab.app or /Applications/ZTab.app).
 
-#[path = "../windows.rs"]
-#[allow(dead_code)]
-mod windows;
+use ztab::windows;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
