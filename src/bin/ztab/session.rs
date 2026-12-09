@@ -832,4 +832,117 @@ mod tests {
         let (w, cur, mru) = filter_snapshot(snap, |w| w.pid == 2);
         assert_eq!((w.len(), cur, mru), (1, None, vec![0]));
     }
+
+    mod selection_props {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Windows of up to four apps, some minimized, with the current one (if any) and a use
+        /// order over some of them, run through the model's ordering.
+        fn snapshots() -> impl Strategy<Value = (Snapshot, Option<i32>)> {
+            prop::collection::vec((1i32..5, any::<bool>(), prop::option::of(0u64..50)), 0..12)
+                .prop_flat_map(|spec| {
+                    let n = spec.len();
+                    (Just(spec), prop::option::of(0..n.max(1)), 1i32..5)
+                })
+                .prop_map(|(spec, current, other_pid)| {
+                    let current = current.filter(|&c| c < spec.len());
+                    let wins: Vec<WinInfo> = spec
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(pid, min, _))| {
+                            let mut w = win(i as u32 + 1, pid);
+                            w.minimized = min;
+                            w.z_index = i;
+                            w
+                        })
+                        .collect();
+                    let used: Vec<(u32, u64)> =
+                        spec.iter().enumerate().filter_map(|(i, &(_, _, u))| u.map(|u| (i as u32 + 1, u))).collect();
+                    // The active app: the current window's, else some app (maybe with no window).
+                    let active = current.map(|c| spec[c].0).or(Some(other_pid));
+                    let snap = ordered(wins, current.map(|c| c as u32 + 1), &used, active);
+                    (snap, current.map(|c| spec[c].0))
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn initial_selection_is_a_valid_other_window(c in prop::option::of(0usize..30), n in 0usize..30, rev in any::<bool>()) {
+                let c = c.filter(|&c| c < n);
+                match initial_selection(c, n, rev) {
+                    None => prop_assert_eq!(n, 0),
+                    Some(s) => {
+                        prop_assert!(s < n);
+                        if let Some(c) = c {
+                            prop_assert!(n == 1 || s != c, "a quick tap with other windows switches");
+                            // Shift from the window a tap selects comes back to the current one.
+                            prop_assert_eq!(initial_selection(Some(s), n, !rev), Some(c));
+                        }
+                    }
+                }
+            }
+
+            /// Tab / Shift+Tab land on the nearest open tile in their direction (or stay), and
+            /// one step each way comes back to an open start.
+            #[test]
+            fn stepping_lands_on_the_nearest_open_tile(
+                n in 1usize..24, cur in 0usize..24, mask in any::<u32>(), delta in prop_oneof![Just(-1isize), Just(1)],
+            ) {
+                let cur = cur % n;
+                let closed = |i: usize| mask & (1 << i) != 0;
+                let j = step_index(cur, delta, n, closed);
+                prop_assert!(j < n);
+                let between = |from: usize, to: usize, d: isize| {
+                    let mut v = vec![];
+                    let mut i = from;
+                    loop {
+                        i = (i as isize + d).rem_euclid(n as isize) as usize;
+                        if i == to { break v; }
+                        v.push(i);
+                    }
+                };
+                if j == cur {
+                    prop_assert!((0..n).filter(|&i| i != cur).all(closed), "stays only when every other tile is closed");
+                } else {
+                    prop_assert!(!closed(j));
+                    prop_assert!(between(cur, j, delta).into_iter().all(closed), "skipped an open tile");
+                }
+                if !closed(cur) {
+                    prop_assert_eq!(step_index(j, -delta, n, closed), cur);
+                }
+            }
+
+            /// Through the model's order: a quick tap from a window of an app with other windows
+            /// stays in that app; Shift leaves it when another app has windows; ⌥` never leaves
+            /// the active app; no window is lost or listed twice.
+            #[test]
+            fn quick_tap_over_the_model_order((snap, cur_pid) in snapshots(), rev in any::<bool>()) {
+                let n = snap.windows.len();
+                let mut wids: Vec<u32> = snap.windows.iter().map(|w| w.wid).collect();
+                wids.sort_unstable();
+                prop_assert_eq!(wids, (1..=n as u32).collect::<Vec<_>>());
+                let pid_of = |wid: u32, s: &Snapshot| s.windows.iter().find(|w| w.wid == wid).map(|w| w.pid);
+                let current_wid = snap.current.map(|c| snap.windows[c].wid);
+                let app_windows = cur_pid.map_or(0, |p| snap.windows.iter().filter(|w| w.pid == p).count());
+                let other_apps = cur_pid.is_some_and(|p| snap.windows.iter().any(|w| w.pid != p));
+                let active = snap.active_pid;
+
+                let picked = quick_tap(snap.clone(), false, rev);
+                prop_assert_eq!(picked.is_none(), n == 0);
+                if let (Some(p), Some(cw)) = (picked, current_wid) {
+                    prop_assert!(n == 1 || p != cw);
+                    if !rev && app_windows > 1 {
+                        prop_assert_eq!(pid_of(p, &snap), cur_pid, "left the app before its other windows");
+                    }
+                    if rev && other_apps {
+                        prop_assert!(pid_of(p, &snap) != cur_pid, "Shift stayed in the app");
+                    }
+                }
+                if let Some(p) = quick_tap(snap.clone(), true, rev) {
+                    prop_assert_eq!(pid_of(p, &snap), active);
+                }
+            }
+        }
+    }
 }
