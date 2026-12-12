@@ -192,67 +192,48 @@ fn tile_h(th: f64) -> f64 {
     TILE_PAD + th + LABEL_GAP + LABEL_H + TILE_PAD_BOTTOM
 }
 
-/// Rows -> segments (runs of one group within a row) -> tile indices.
-type Rows = Vec<Vec<Vec<usize>>>;
-
-fn seg_width(items: &[(f64, usize)], seg: &[usize], th: f64) -> f64 {
-    let tiles: f64 = seg.iter().map(|&i| tile_w(items[i].0, th)).sum();
-    2.0 * GROUP_PAD + tiles + TILE_GAP * (seg.len().saturating_sub(1)) as f64
+/// Rows are contiguous slices of the input. Reuse these boundaries and tile widths
+/// across sizing attempts; only the winning size needs per-row index vectors.
+struct Row {
+    end: usize,
+    width: f64,
 }
 
-fn row_width(items: &[(f64, usize)], row: &[Vec<usize>], th: f64) -> f64 {
-    let segs: f64 = row.iter().map(|s| seg_width(items, s, th)).sum();
-    segs + GROUP_GAP * (row.len().saturating_sub(1)) as f64
+fn seg_width(widths: &[f64]) -> f64 {
+    2.0 * GROUP_PAD + widths.iter().sum::<f64>() + TILE_GAP * widths.len().saturating_sub(1) as f64
 }
 
-fn break_rows(items: &[(f64, usize)], th: f64, avail_w: f64) -> Rows {
-    let mut rows: Rows = Vec::new();
-    let mut cur: Vec<Vec<usize>> = Vec::new();
-    let mut cur_w = 0.0;
+fn break_rows(items: &[(f64, usize)], widths: &[f64], avail_w: f64, rows: &mut Vec<Row>) {
+    rows.clear();
     let mut i = 0;
-    while i < items.len() {
-        let g = items[i].1;
-        let mut end = i;
-        while end < items.len() && items[end].1 == g {
-            end += 1;
+    let mut width = 0.0;
+    for group in items.chunk_by(|a, b| a.1 == b.1) {
+        let run = &widths[i..i + group.len()];
+        let gw = seg_width(run);
+        // Move the whole group to the next row if it does not fit the remaining space.
+        if width > 0.0 && width + GROUP_GAP + gw > avail_w {
+            rows.push(Row { end: i, width });
+            width = 0.0;
         }
-        let run: Vec<usize> = (i..end).collect();
-        let gw = seg_width(items, &run, th);
-        // A group that does not fit in what is left of the row starts a new row, so it
-        // is never split when it fits in one row. Groups wider than a row are split.
-        if !cur.is_empty() && cur_w + GROUP_GAP + gw > avail_w {
-            rows.push(std::mem::take(&mut cur));
-            cur_w = 0.0;
+        if gw <= avail_w {
+            width = if width == 0.0 { gw } else { width + GROUP_GAP + gw };
+            i += run.len();
+            continue;
         }
-        let mut seg: Vec<usize> = Vec::new();
-        let mut seg_w = 2.0 * GROUP_PAD;
-        for idx in run {
-            let tw = tile_w(items[idx].0, th);
-            let add = if seg.is_empty() { tw } else { TILE_GAP + tw };
-            let prefix = if cur.is_empty() { 0.0 } else { cur_w + GROUP_GAP };
-            if !(seg.is_empty() && cur.is_empty()) && prefix + seg_w + add > avail_w {
-                if !seg.is_empty() {
-                    cur.push(std::mem::take(&mut seg));
-                }
-                rows.push(std::mem::take(&mut cur));
-                cur_w = 0.0;
-                seg_w = 2.0 * GROUP_PAD + tw;
-                seg.push(idx);
-                continue;
+        // Oversized group: split between tiles, padding each segment independently.
+        // Even on a very narrow screen the first tile always gets a place.
+        for &tw in run {
+            if width > 0.0 && width + TILE_GAP + tw > avail_w {
+                rows.push(Row { end: i, width });
+                width = 0.0;
             }
-            seg.push(idx);
-            seg_w += add;
+            width = if width == 0.0 { 2.0 * GROUP_PAD + tw } else { width + TILE_GAP + tw };
+            i += 1;
         }
-        if !seg.is_empty() {
-            cur_w = if cur.is_empty() { seg_w } else { cur_w + GROUP_GAP + seg_w };
-            cur.push(seg);
-        }
-        i = end;
     }
-    if !cur.is_empty() {
-        rows.push(cur);
+    if width > 0.0 {
+        rows.push(Row { end: i, width });
     }
-    rows
 }
 
 /// Lay out tiles given `(aspect, group)` per tile, within a panel of at most
@@ -265,19 +246,22 @@ pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout 
     }
     let avail_w = (max_w - 2.0 * PANEL_PAD).max(1.0);
     let mut th = BASE_THUMB_H;
-    let (rows, row_h) = loop {
-        let rows = break_rows(items, th, avail_w);
+    let mut rows = Vec::new();
+    let mut widths = Vec::with_capacity(items.len());
+    let row_h = loop {
+        widths.clear();
+        widths.extend(items.iter().map(|&(aspect, _)| tile_w(aspect, th)));
+        break_rows(items, &widths, avail_w, &mut rows);
         let row_h = tile_h(th) + 2.0 * GROUP_PAD;
         let n = rows.len() as f64;
         let h = 2.0 * PANEL_PAD + n * row_h + (n - 1.0) * ROW_GAP;
         if h <= max_h || th <= MIN_THUMB_H {
-            break (rows, row_h);
+            break row_h;
         }
         th = (th * 0.93).floor().max(MIN_THUMB_H);
     };
 
-    let widths: Vec<f64> = rows.iter().map(|r| row_width(items, r, th)).collect();
-    let content_w = widths.iter().cloned().fold(0.0, f64::max);
+    let content_w = rows.iter().map(|row| row.width).fold(0.0, f64::max);
     let n = rows.len();
     let pitch = row_h + ROW_GAP;
     // Whole rows that fit (at least one, whatever `max_h`).
@@ -294,24 +278,24 @@ pub fn compute_layout(items: &[(f64, usize)], max_w: f64, max_h: f64) -> Layout 
         row_pitch: pitch,
     };
     let th_tile = tile_h(th);
+    let mut start = 0;
     for (r, row) in rows.iter().enumerate() {
-        let y = PANEL_PAD + r as f64 * (row_h + ROW_GAP);
-        let mut x = (PANEL_PAD + (content_w - widths[r]) / 2.0).round();
-        let mut flat = Vec::new();
-        for seg in row {
-            let sw = seg_width(items, seg, th);
-            out.groups.push((Rect::new(x, y, sw, row_h), items[seg[0]].1));
+        let y = PANEL_PAD + r as f64 * pitch;
+        let mut x = (PANEL_PAD + (content_w - row.width) / 2.0).round();
+        out.rows.push((start..row.end).collect());
+        for seg in items[start..row.end].chunk_by(|a, b| a.1 == b.1) {
+            let end = start + seg.len();
+            let sw = seg_width(&widths[start..end]);
+            out.groups.push((Rect::new(x, y, sw, row_h), seg[0].1));
             let mut tx = x + GROUP_PAD;
-            for &i in seg {
-                let tw = tile_w(items[i].0, th);
+            for (i, &tw) in widths.iter().enumerate().take(end).skip(start) {
                 out.tiles[i] = Rect::new(tx, y + GROUP_PAD, tw, th_tile);
                 out.tile_row[i] = r;
-                flat.push(i);
                 tx += tw + TILE_GAP;
             }
             x += sw + GROUP_GAP;
+            start = end;
         }
-        out.rows.push(flat);
     }
     out
 }
@@ -451,7 +435,7 @@ struct ViewState {
     /// First visible row, when the rows do not all fit.
     first_row: usize,
     /// Scroll-wheel movement not yet turned into rows.
-    scroll_acc: f64,
+    scroll_acc: WheelAccumulator,
     selected: usize,
     hovered: Option<usize>,
     pressed: Option<usize>,
@@ -826,9 +810,7 @@ define_class!(
                     return;
                 }
                 let step = if event.hasPreciseScrollingDeltas() { st.full.row_pitch / 2.0 } else { 1.0 };
-                let (rows, rest) = wheel_rows(st.scroll_acc + event.scrollingDeltaY(), step);
-                st.scroll_acc = rest;
-                rows
+                st.scroll_acc.push(event.scrollingDeltaY(), step)
             };
             if rows != 0 {
                 self.scroll_rows(rows);
@@ -845,6 +827,26 @@ define_class!(
         }
     }
 );
+
+#[derive(Default)]
+struct WheelAccumulator {
+    step: f64,
+    rest: f64,
+}
+
+impl WheelAccumulator {
+    fn push(&mut self, delta: f64, step: f64) -> isize {
+        // A trackpad reports points, a mouse wheel reports lines. A partial gesture
+        // cannot carry across that change or a few points can become dozens of rows.
+        if self.step != step {
+            self.step = step;
+            self.rest = 0.0;
+        }
+        let (rows, rest) = wheel_rows(self.rest + delta, step);
+        self.rest = rest;
+        rows
+    }
+}
 
 /// Scroll-wheel movement `acc` (points, or lines for a wheel without precise deltas; positive:
 /// towards the top) in rows of `step`: rows to move the first visible row by (negative: up), and
@@ -1883,7 +1885,7 @@ impl Switcher {
             st.first_row = full.first_row_showing(0, st.selected);
             st.layout = full.scrolled(st.first_row);
             st.full = full;
-            st.scroll_acc = 0.0;
+            st.scroll_acc = WheelAccumulator::default();
             st.tiles = tiles;
             st.hovered = None;
             st.pressed = None;
@@ -2275,6 +2277,20 @@ mod tests {
     }
 
     #[test]
+    fn a_split_group_can_share_its_last_row_at_exact_fit() {
+        let it = items(&[3, 1], 1.0);
+        let tw = tile_w(1.0, BASE_THUMB_H);
+        let w = 2.0 * PANEL_PAD + 4.0 * GROUP_PAD + 2.0 * tw + GROUP_GAP;
+        let exact = compute_layout(&it, w, 1000.0);
+        assert_eq!(exact.rows, [vec![0, 1], vec![2, 3]]);
+        assert_eq!(exact.groups.iter().map(|g| g.1).collect::<Vec<_>>(), [0, 0, 1]);
+        assert_eq!(exact.width, w);
+        let narrow = compute_layout(&it, w - 1.0, 1000.0);
+        assert_eq!(narrow.rows, [vec![0, 1], vec![2], vec![3]]);
+        assert_eq!(compute_layout(&it, 1.0, 1000.0).rows, [vec![0], vec![1], vec![2], vec![3]]);
+    }
+
+    #[test]
     fn small_groups_share_a_row() {
         let it = items(&[1, 1, 1], 1.6);
         let l = compute_layout(&it, 2000.0, 1000.0);
@@ -2400,6 +2416,16 @@ mod tests {
         assert_eq!(l.scroll_bar(0), None);
         assert_eq!(l.scrolled(3), l);
         assert_eq!(l.first_row_showing(0, 11), 0);
+    }
+
+    #[test]
+    fn changing_scroll_units_does_not_turn_trackpad_points_into_wheel_lines() {
+        let mut acc = WheelAccumulator::default();
+        assert_eq!(acc.push(48.0, 70.0), 0);
+        assert_eq!(acc.push(-1.0, 1.0), 1);
+        assert_eq!(acc.push(0.5, 1.0), 0);
+        assert_eq!(acc.push(69.5, 70.0), 0);
+        assert_eq!(acc.push(0.5, 70.0), -1);
     }
 
     #[test]
