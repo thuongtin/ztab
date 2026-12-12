@@ -2,12 +2,19 @@
 
 use super::*;
 
-/// Keep the windows `keep` accepts; returns (windows, current, mru) re-indexed.
-fn filter_snapshot(snap: Snapshot, keep: impl Fn(&WinInfo) -> bool) -> (Vec<WinInfo>, Option<usize>, Vec<usize>) {
+/// The model already indexed the complete list. Only same-app filtering changes indices.
+fn session_windows(
+    snap: Snapshot,
+    same_app: bool,
+    active_pid: Option<i32>,
+) -> (Vec<WinInfo>, Option<usize>, Vec<usize>) {
+    if !same_app {
+        return (snap.windows, snap.current, snap.mru);
+    }
     let mut map: Vec<Option<usize>> = vec![None; snap.windows.len()];
     let mut out = Vec::with_capacity(snap.windows.len());
     for (i, w) in snap.windows.into_iter().enumerate() {
-        if keep(&w) {
+        if Some(w.pid) == active_pid {
             map[i] = Some(out.len());
             out.push(w);
         }
@@ -168,11 +175,7 @@ impl State {
             PanelScreen::ActiveWindow => snap.current.map(|c| window_center(snap.windows[c].bounds)),
         };
         let active_pid = snap.active_pid.or_else(|| snap.current.map(|c| snap.windows[c].pid));
-        let (list, current, mru) = if same_app {
-            filter_snapshot(snap, |w| Some(w.pid) == active_pid)
-        } else {
-            filter_snapshot(snap, |_| true)
-        };
+        let (list, current, mru) = session_windows(snap, same_app, active_pid);
         let Some(sel) = initial_selection(current, list.len(), reverse) else {
             log(&format!("open: no windows (same_app={same_app} active_pid={active_pid:?})"));
             return false;
@@ -701,7 +704,10 @@ mod tests {
             mru: vec![0, 2, 1, 3],
             active_pid: Some(2),
         };
-        let (w, cur, _) = filter_snapshot(snap, |_| true);
+        let original = (snap.windows.as_ptr(), snap.mru.as_ptr());
+        let (w, cur, mru) = session_windows(snap, false, Some(2));
+        assert_eq!((w.as_ptr(), mru.as_ptr()), original);
+        assert_eq!(mru, [0, 2, 1, 3]);
         let sel = initial_selection(cur, w.len(), false).unwrap();
         assert_eq!(w[sel].wid, 22, "the app's other window, not the more recently used window of app 1");
         // From the app's last window the next step is the next app.
@@ -721,8 +727,7 @@ mod tests {
     /// app's (⌥`).
     fn quick_tap(snap: Snapshot, same_app: bool, reverse: bool) -> Option<u32> {
         let active = snap.active_pid;
-        let (w, cur, _) =
-            if same_app { filter_snapshot(snap, |w| Some(w.pid) == active) } else { filter_snapshot(snap, |_| true) };
+        let (w, cur, _) = session_windows(snap, same_app, active);
         initial_selection(cur, w.len(), reverse).map(|i| w[i].wid)
     }
 
@@ -821,7 +826,7 @@ mod tests {
             mru: vec![3, 0, 4, 1, 2],
             active_pid: Some(2),
         };
-        let (w, cur, mru) = filter_snapshot(snap, |w| w.pid == 2);
+        let (w, cur, mru) = session_windows(snap, true, Some(2));
         assert_eq!(w.iter().map(|w| w.wid).collect::<Vec<_>>(), vec![20, 21, 22]);
         assert_eq!(cur, Some(1));
         assert_eq!(mru, vec![1, 2, 0]);
@@ -829,7 +834,7 @@ mod tests {
         // Filter that drops the current window.
         let snap =
             Snapshot { windows: vec![win(10, 1), win(20, 2)], current: Some(0), mru: vec![0, 1], active_pid: Some(2) };
-        let (w, cur, mru) = filter_snapshot(snap, |w| w.pid == 2);
+        let (w, cur, mru) = session_windows(snap, true, Some(2));
         assert_eq!((w.len(), cur, mru), (1, None, vec![0]));
     }
 

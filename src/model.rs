@@ -1029,32 +1029,34 @@ pub fn order_mru(
         }
     };
     let mut mru: Vec<usize> = (0..wins.len()).collect();
-    mru.sort_by_key(|&i| rank_key(i, &wins[i]));
-    let mut pos = vec![0usize; wins.len()];
-    for (p, &i) in mru.iter().enumerate() {
-        pos[i] = p;
-    }
+    // Hash lookups belong outside the comparison loop. Both sorts are stable: ties here
+    // retain z order, and ties within each app below retain this plain MRU order.
+    mru.sort_by_cached_key(|&i| rank_key(i, &wins[i]));
     // Within an app, its minimized windows come after its open ones (as minimizing sends a window
     // to the back on Windows), so stepping from the current window reaches the app's open windows
     // first, and its minimized ones still before the next app. A window flagged minimized counts
     // as open when it is current, or when it was used after it was minimized: a switch restored
     // it and the flag has not caught up yet (it changes with the app's AXWindowDeminiaturized
     // notification, which can come late or be missed).
-    let demoted = |i: usize| {
-        let w = &wins[i];
-        let restored = used.get(&w.wid).zip(minimized_at.get(&w.wid)).is_some_and(|(u, m)| u > m);
-        w.minimized && Some(i) != current && !restored
-    };
+    let demoted: Vec<bool> = wins
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            w.minimized
+                && Some(i) != current
+                && !used.get(&w.wid).zip(minimized_at.get(&w.wid)).is_some_and(|(u, m)| u > m)
+        })
+        .collect();
     // Each app ranks by its first window in that order (the window a step into the app lands on),
     // so a minimized window that was used more recently than the app's open ones does not move
     // the app ahead of apps whose open windows were used more recently.
     let mut first: HashMap<i32, (bool, usize)> = HashMap::new();
-    for i in 0..wins.len() {
-        let k = (demoted(i), pos[i]);
+    for (pos, &i) in mru.iter().enumerate() {
+        let k = (demoted[i], pos);
         first.entry(wins[i].pid).and_modify(|f| *f = (*f).min(k)).or_insert(k);
     }
-    let mut order: Vec<usize> = (0..wins.len()).collect();
-    order.sort_by_key(|&i| (first[&wins[i].pid].1, demoted(i), pos[i]));
+    let mut order = mru.clone();
+    order.sort_by_cached_key(|&i| (first[&wins[i].pid].1, demoted[i]));
     let mut new_idx = vec![0usize; wins.len()];
     for (n, &o) in order.iter().enumerate() {
         new_idx[o] = n;
@@ -1062,7 +1064,9 @@ pub fn order_mru(
     let mut slots: Vec<Option<WinInfo>> = wins.drain(..).map(Some).collect();
     let out: Vec<WinInfo> = order.iter().map(|&o| slots[o].take().expect("each index once")).collect();
     let current = current.map(|c| new_idx[c]);
-    let mru: Vec<usize> = mru.iter().map(|&o| new_idx[o]).collect();
+    for i in &mut mru {
+        *i = new_idx[*i];
+    }
     (out, current, mru)
 }
 
@@ -2755,6 +2759,18 @@ mod tests {
         assert_eq!(cur, Some(0));
         let mru_wids: Vec<u32> = mru.iter().map(|&i| out[i].wid).collect();
         assert_eq!(mru_wids, vec![20, 21, 11, 10, 30]);
+    }
+
+    #[test]
+    fn tied_history_keeps_z_order_in_both_the_group_and_plain_mru() {
+        let mut wins = vec![win(10, 1, 0), win(20, 2, 1), win(11, 1, 2), win(12, 1, 3), win(21, 2, 4)];
+        wins[0].minimized = true;
+        wins[2].minimized = true;
+        let used = HashMap::from([(10, 5), (20, 5), (11, 5), (12, 5)]);
+        let (out, cur, mru) = order_mru(wins, None, &used, &HashMap::from([(10, 5), (11, 4)]));
+        assert_eq!(cur, None);
+        assert_eq!(wids(&out), vec![20, 21, 11, 12, 10]);
+        assert_eq!(mru.iter().map(|&i| out[i].wid).collect::<Vec<_>>(), vec![10, 20, 11, 12, 21]);
     }
 
     #[test]

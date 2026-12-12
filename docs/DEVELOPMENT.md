@@ -21,6 +21,15 @@ disposable macOS VM, not on the machine you are typing on.
 
 ## Performance
 
+For a CPU-only comparison on a working Mac, run
+`cargo run --locked --release --example switcher_cpu`. This example uses synthetic windows,
+without starting ZTab, installing a tap or posting input. It measures MRU ordering (including
+cloning the fixture), layout and viewport projection separately for 12, 48 and 160 windows.
+Compare the same example on both revisions with separate target directories. Alternate builds
+and compare medians across runs. The loop saturates one core: compare CPU time per operation,
+not utilization. Peak RSS is cumulative for the process, including the timing samples. These
+numbers do not include AppKit, thumbnail capture, idle background work or key-to-panel latency.
+
 Measure in the VM with the bench binaries against a running build, idle for a few seconds first:
 
 ```sh
