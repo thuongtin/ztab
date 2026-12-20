@@ -1,33 +1,21 @@
-//! Background upkeep while ZTab runs: thumbnail refresh, activity and pause, timers, workspace
+//! Background upkeep while ZTab runs: thumbnail eviction, activity and pause, timers, workspace
 //! observers, hotkey install, watchdog and secure input.
 
 use super::*;
 
 impl State {
-    /// Every couple of seconds: update the pause state, and while the switcher is closed and
-    /// background work is not paused, refresh stale thumbnails of on-screen windows in the
-    /// background and drop cached thumbnails of windows that are gone.
-    fn refresh_tick(&self) {
+    /// Check activity and evict closed windows without scheduling any screen captures.
+    fn upkeep_tick(&self) {
         self.read_activity();
         if self.active.get() || self.paused.get().is_some() {
             return;
         }
         let Some(m) = self.model() else { return };
-        let ready = m.ready();
-        let snap = m.snapshot();
-        if ready {
+        if m.ready() {
             // Only a complete list may evict (a partial one would drop live thumbnails).
-            let all: Vec<u32> = snap.windows.iter().map(|w| w.wid).collect();
-            self.thumbs.retain_only(&all);
+            let live: Vec<u32> = m.snapshot().windows.iter().map(|w| w.wid).collect();
+            self.thumbs.retain_only(&live);
         }
-        let onscreen: Vec<u32> = snap
-            .mru
-            .iter()
-            .map(|&i| &snap.windows[i])
-            .filter(|w| w.on_current_space && !w.minimized && !w.hidden_app)
-            .map(|w| w.wid)
-            .collect();
-        self.thumbs.refresh_stale(&onscreen, REFRESH_MAX_AGE, REFRESH_BUDGET);
     }
 
     /// Apply the activity read the previous tick started, and start the next read. The read
@@ -92,7 +80,7 @@ impl State {
         }
     }
 
-    /// Pause or resume background work (thumbnail refresh here, the model's safety-net rescans
+    /// Pause or resume background work (thumbnail eviction here, the model's safety-net rescans
     /// and periodic window-list refresh) from the latest activity read and the NSWorkspace state.
     pub(crate) fn update_pause(&self) {
         let reason = sysstate::pause_reason(
@@ -121,7 +109,7 @@ impl State {
         self.schedule_timers();
     }
 
-    /// Set up the periodic timers for the current state: the 1.5 s watchdog and the 2 s refresh
+    /// Set up the periodic timers for the current state: the 1.5 s watchdog and the 2 s upkeep
     /// while ZTab runs, or a single slow tick doing both while background work is paused (and
     /// the tap and the model are up and no session is open). Resuming restores them at once.
     pub(crate) fn schedule_timers(&self) {
@@ -156,7 +144,7 @@ impl State {
         let timers = match mode {
             TimerMode::Normal => vec![
                 make(WATCHDOG_EVERY_S, TIMER_TOLERANCE_S, State::watchdog),
-                make(REFRESH_EVERY_S, TIMER_TOLERANCE_S, State::refresh_tick),
+                make(UPKEEP_EVERY_S, TIMER_TOLERANCE_S, State::upkeep_tick),
             ],
             TimerMode::Idle => vec![make(IDLE_TICK_S, 1.0, State::paused_tick)],
             TimerMode::ScreenOff => vec![make(SCREEN_OFF_TICK_S, 3.0, State::paused_tick)],
@@ -170,7 +158,7 @@ impl State {
     /// The single tick while background work is paused.
     fn paused_tick(&self) {
         self.watchdog();
-        self.refresh_tick();
+        self.upkeep_tick();
     }
 
     /// Displays asleep / awake and session switched out / back (NSWorkspace notifications, main

@@ -196,7 +196,7 @@ impl State {
         }
 
         // No capture here: a quick tap (the common case) never shows the panel, and its switch
-        // must not compete with captures. `show_now` captures what is stale. The tile labels are
+        // must not compete with captures. `show_now` fills missing previews. The tile labels are
         // rendered off the main thread during the show delay (only those not cached).
         let t_labels = Instant::now();
         let screen = self.switcher.screen_for(anchor);
@@ -336,22 +336,27 @@ impl State {
         });
     }
 
-    /// The panel is visible: capture, in the background, the windows whose thumbnail is missing
-    /// or older than `SHOW_CAPTURE_MAX_AGE`: the selected one first, then in MRU order. Minimized
-    /// windows and windows of hidden apps are skipped (they cannot be captured; their image is
-    /// the one taken when they lost focus); windows that failed recently back off.
+    /// Only capture missing previews for visible tiles (selected first, then MRU).
+    /// Other Spaces, minimized and hidden windows still appear with their cache or app icon.
     fn capture_for_panel(&self) {
         let gen_ = self.generation.get();
         let wins = self.wins.borrow();
         let sel = self.selected.get();
         let order = self.mru_order.borrow();
+        let layout = self.switcher.layout();
         let wids: Vec<u32> = std::iter::once(sel)
             .chain(order.iter().copied().filter(|&i| i != sel))
+            .filter(|&i| layout.tiles.get(i).is_some_and(|r| r.w > 0.0 && r.h > 0.0))
             .filter_map(|i| wins.get(i))
-            .filter(|w| !w.minimized && !w.hidden_app)
+            .filter(|w| {
+                let (_, _, width, height) = w.bounds;
+                thumbs::eligible_window(w.wid, width, height, w.on_current_space && !w.minimized && !w.hidden_app)
+                    && !self.thumbs.has_cached(w.wid)
+            })
             .map(|w| w.wid)
+            .take(PANEL_CAPTURE_BUDGET)
             .collect();
-        self.thumbs.capture_stale(wids, Some(SHOW_CAPTURE_MAX_AGE), THUMB_MAX_W, THUMB_MAX_H, gen_, |g, wid, img| {
+        self.thumbs.capture_stale(wids, None, THUMB_MAX_W, THUMB_MAX_H, gen_, |g, wid, img| {
             if let Some(st) = state() {
                 st.on_thumbnail(g, wid, img);
             }
@@ -371,19 +376,11 @@ impl State {
         self.session_landed.borrow_mut().push((wid, at));
     }
 
-    /// A background capture (`refresh_stale` / `capture_one`) landed in the cache.
-    pub(crate) fn on_thumb_update(&self, wid: u32) {
-        if !self.active.get() {
-            return;
-        }
-        self.note_landed(wid);
-        if let Some(img) = self.thumbs.cached(wid) {
-            self.put_thumbnail(wid, img);
-        }
-    }
-
     fn put_thumbnail(&self, wid: u32, img: Retained<NSImage>) {
         let Some(idx) = self.wins.borrow().iter().position(|w| w.wid == wid) else { return };
+        if self.closed.borrow().contains(&idx) {
+            return;
+        }
         // The bitmap behind it (the cache already holds this capture, or a newer one).
         let (img, cg) = match self.thumbs.cached_pair(wid) {
             Some((ns, cg)) => (ns, Some(cg)),
@@ -626,20 +623,7 @@ impl State {
 
     fn on_model_event(&self, e: ModelEvent) {
         match e {
-            ModelEvent::FocusLeft { wid } => {
-                // Still on screen: the moment to get a real image before it is covered or
-                // minimized.
-                self.thumbs.capture_one(wid);
-                log(&format!("model: focus left wid={wid} (capturing)"));
-            }
-            ModelEvent::Focused { wid } => {
-                log(&format!("model: focused wid={wid}"));
-                after_on_main(FOCUSED_CAPTURE_AFTER, move || {
-                    if let Some(st) = state() {
-                        st.thumbs.refresh_stale(&[wid], FOCUSED_CAPTURE_MAX_AGE, 1);
-                    }
-                });
-            }
+            ModelEvent::FocusLeft { .. } | ModelEvent::Focused { .. } => {}
             ModelEvent::Minimized { wid } => log(&format!("model: minimized wid={wid}")),
             ModelEvent::Destroyed { wid } => {
                 self.thumbs.forget(wid);

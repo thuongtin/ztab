@@ -10,16 +10,15 @@
 //!  b) hung app: TextEdit (only if this suite launched it) with one normal and one minimized
 //!     document is SIGSTOPped; holding ⌥Tab must show the panel within 250 ms with `open:` under
 //!     30 ms and both documents listed; Esc; SIGCONT (always); no main-thread stall logged; and a
-//!     fresh thumbnail of the normal document (its cached one is older than ZTab's 3 s
-//!     show-capture age by then) must land while TextEdit is stopped (`thumbs_landed` of the
+//!     first thumbnail of the normal document must land while TextEdit is stopped (`thumbs_landed` of the
 //!     `panel hidden` line);
 //!  c) same app first, MRU from activations outside ZTab: windows activated with `open -a` (Finder
 //!     A1, Finder A2, TextEdit T, Finder A1 again; ZTab's logged MRU head must be A1, T, A2); a
 //!     quick ⌥Tab goes to A2 (the same app's next window), not T, another one back to A1; holding
 //!     ⌥ and stepping past every Finder window lands on T (the next app comes after all of the
 //!     app's windows);
-//!  d) minimized thumbnail: a scratch Finder window that was focused, left (FocusLeft capture) and
-//!     minimized has a thumbnail in the switcher (`t=1`);
+//!  d) minimized thumbnail: a scratch Finder window is captured in a visible session, then
+//!     minimized; the next session reuses its cached thumbnail (`t=1`);
 //!  e) secure input: while this process holds secure input, ZTab logs it and its menu shows the
 //!     warning; both go away when it is released;
 //!  f) busy app raise: TextEdit (only if this suite launched it) is SIGSTOPped; holding ⌥, Tab
@@ -550,10 +549,8 @@ fn suite_b(cx: &Ctx, out: &mut Out) {
             let t_stop = now_secs();
             let r = unsafe { libc::kill(pid, libc::SIGSTOP) };
             let guard = ContGuard(pid);
-            // Let ZTab's model hit the stopped app (rescans, focus reads) before opening, and let
-            // w1's thumbnail (taken when w2 opened) get older than ZTab's 3 s show-capture age,
-            // so the panel must capture it again while TextEdit is stopped (ScreenCaptureKit
-            // reads the window from the window server, not from the app).
+            // Let ZTab's model hit the stopped app before opening the panel for the first
+            // capture of this window. ScreenCaptureKit reads from WindowServer, not the app.
             sleep(Duration::from_millis(3500));
             option_down();
             let t_key = now_secs();
@@ -884,14 +881,25 @@ fn suite_c(cx: &Ctx, out: &mut Out) {
 fn suite_d(cx: &Ctx, out: &mut Out) {
     let dir = format!("{}/ztab-sp-D", cx.scratch);
     let doc = format!("{}/ztab-sp-D2.txt", cx.scratch);
-    let t0 = now_secs();
     let fd = open_finder(&dir, &[]);
     pump(1.2);
     let other = open_doc(&doc);
     pump(1.2);
     match (fd, other) {
         (Some(fd), Some(_)) => {
-            let left = log_since(t0).iter().any(|(_, m)| m == &format!("model: focus left wid={} (capturing)", fd.wid));
+            let t0 = now_secs();
+            option_down();
+            tab();
+            pump(1.5);
+            esc();
+            option_up();
+            let captured = wait_for(1.5, || first_line_since(t0, "panel hidden")).is_some_and(|(_, line)| {
+                let wid = fd.wid.to_string();
+                line.split("thumbs_landed=[")
+                    .nth(1)
+                    .and_then(|s| s.split(']').next())
+                    .is_some_and(|list| list.split(',').any(|item| item.split('@').next() == Some(wid.as_str())))
+            });
             if let Some(el) = &fd.ax {
                 ax_set_bool(el, "AXMinimized", true);
             }
@@ -908,9 +916,9 @@ fn suite_d(cx: &Ctx, out: &mut Out) {
             let tile = panel.as_ref().and_then(|p| p.tiles.iter().find(|(w, ..)| *w == fd.wid).cloned());
             out.check(
                 "d/minimized thumbnail",
-                left && min.is_some() && tile.as_ref().is_some_and(|t| t.2),
+                captured && min.is_some() && tile.as_ref().is_some_and(|t| t.2),
                 format!(
-                    "FD={} focus-left capture logged={left} minimized={} tile listed={} thumbnail at show={}",
+                    "FD={} visible-panel capture logged={captured} minimized={} tile listed={} thumbnail at show={}",
                     fd.wid,
                     min.is_some(),
                     tile.is_some(),
