@@ -73,14 +73,10 @@ use menu::*;
 /// Thumbnails are captured to fit this many points (2x pixels) — about the largest tile size.
 const THUMB_MAX_W: f64 = 300.0;
 const THUMB_MAX_H: f64 = 190.0;
-/// Background thumbnail refresh: period, maximum age of an on-screen window's thumbnail, and
-/// captures started per tick.
-const REFRESH_EVERY_S: f64 = 2.0;
-const REFRESH_MAX_AGE: Duration = Duration::from_secs(8);
-const REFRESH_BUDGET: usize = 3;
-/// When the panel appears, windows whose thumbnail is missing or older than this are captured
-/// (a quick tap that never shows the panel captures nothing).
-const SHOW_CAPTURE_MAX_AGE: Duration = Duration::from_secs(3);
+/// Housekeeping checks activity and evicts thumbnails, but never captures.
+const UPKEEP_EVERY_S: f64 = 2.0;
+/// Upper bound on the number of screenshot requests from one visible switcher session.
+const PANEL_CAPTURE_BUDGET: usize = 12;
 /// Timer slack macOS may use to coalesce ZTab's periodic wake-ups with others.
 const TIMER_TOLERANCE_S: f64 = 0.5;
 /// Watchdog period while ZTab runs normally.
@@ -91,10 +87,6 @@ const WATCHDOG_EVERY_S: f64 = 1.5;
 /// normally end before the next tick.
 const IDLE_TICK_S: f64 = 10.0;
 const SCREEN_OFF_TICK_S: f64 = 30.0;
-/// A window that became current is captured this long afterwards (unless a fresh thumbnail
-/// exists), so a window minimized while focused (Cmd+M, no FocusLeft) still has a real image.
-const FOCUSED_CAPTURE_AFTER: Duration = Duration::from_millis(1000);
-const FOCUSED_CAPTURE_MAX_AGE: Duration = Duration::from_secs(3);
 /// Main-thread stall detector: a unit of main-thread work longer than this is a stall. The
 /// summary interval can be changed with `--stall-summary-s`; `--stall-period-ms` adds the probe
 /// mode (see `sysstate::StallDetector`).
@@ -376,12 +368,6 @@ fn make_state(mtm: MainThreadMarker, paths: Paths, settings: Settings) -> Rc<Sta
     switcher.set_backing_8bit(mode.rgba8);
     switcher.set_dark(settings.panel_look.forced_dark());
     let thumbs = Thumbnailer::new();
-    thumbs.set_thumb_size(THUMB_MAX_W, THUMB_MAX_H);
-    thumbs.set_on_update(|wid| {
-        if let Some(st) = state() {
-            st.on_thumb_update(wid);
-        }
-    });
     let st = Rc::new(State {
         mtm,
         switcher,
@@ -855,9 +841,6 @@ fn main() {
             since_launch(now_secs())
         ));
     });
-    // The capture pipeline (a ScreenCaptureKit content fetch, off the main thread) once the
-    // window model has its first window list, so the two do not compete for the window server.
-    launch_step(Duration::from_millis(300), "capture warm-up", |st| st.thumbs.warm_up());
     launch_step(Duration::from_millis(400), "panel warm-up", |st| st.warm_up_panel());
     launch_step(Duration::from_millis(700), "settings window", |st| {
         st.build_settings_window("at launch");

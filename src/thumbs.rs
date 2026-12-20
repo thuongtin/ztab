@@ -16,7 +16,8 @@
 //! under 1 ms on the main thread. They only copy their arguments and hop to a GCD queue; the
 //! Screen Recording preflight, the `SCShareableContent` fetch, filter/config construction and
 //! the screenshot submission all happen off the main thread. No lock is ever held across a
-//! ScreenCaptureKit call, and the cache and scheduler locks are never nested.
+//! ScreenCaptureKit call. When both cache and scheduler must be updated atomically, the
+//! scheduler lock is always acquired first.
 //!
 //! Secondary path: `CGWindowListCreateImage` (deprecated, resolved at runtime with `dlsym`
 //! so a missing symbol degrades to "unavailable" instead of a link failure). Synchronous only.
@@ -49,22 +50,10 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
 };
 
-/// How long a fetched `SCShareableContent` is reused before refetching (switcher and lost-focus
-/// captures).
-const CONTENT_MAX_AGE: Duration = Duration::from_millis(1500);
-/// Background refresh reuses shareable content this long (window ids are stable). A window that
-/// is missing from it, or whose size no longer matches its current CoreGraphics bounds, makes it
-/// refetch (when older than `CONTENT_REFETCH_IF_OLDER_BG`), so a stale frame never produces a
-/// letterboxed thumbnail.
-const CONTENT_MAX_AGE_BG: Duration = Duration::from_secs(10);
-/// Window sizes (points) differing by less than this count as unchanged.
-const SIZE_TOLERANCE: f64 = 1.5;
-/// Switcher captures: when a requested window is missing from content older than this,
-/// refetch once (a window created after the snapshot was taken).
-const CONTENT_REFETCH_IF_OLDER: Duration = Duration::from_millis(150);
-/// Background captures refetch for a missing window only when the snapshot is older than
-/// this, so a gone window cannot turn a periodic refresh into a stream of content fetches.
-const CONTENT_REFETCH_IF_OLDER_BG: Duration = Duration::from_millis(1000);
+/// Share one on-screen snapshot across nearby requests, including rapid panel reopens.
+const CONTENT_MAX_AGE: Duration = Duration::from_secs(2);
+/// Also throttle failed fetches and misses; no individual window can force a refetch.
+const CONTENT_FETCH_INTERVAL: Duration = CONTENT_MAX_AGE;
 /// Timeout for `capture_sync`'s ScreenCaptureKit path.
 const SYNC_TIMEOUT: Duration = Duration::from_millis(1500);
 /// An SCShareableContent fetch older than this is considered lost and is retried.
@@ -111,7 +100,7 @@ const CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 type ThumbCache = Lru<Thumb>;
 
 /// Map from window id to a value with a memory budget: inserting past `budget` bytes drops the
-/// least recently inserted or used entries (never the one just inserted).
+/// least recently inserted or used entries. Oversized entries are not admitted.
 struct Lru<V> {
     map: HashMap<u32, (V, usize, u64)>,
     bytes: usize,
@@ -154,6 +143,9 @@ impl<V> Lru<V> {
     }
 
     fn insert(&mut self, wid: u32, v: V, bytes: usize) {
+        if bytes == 0 || bytes > self.budget {
+            return;
+        }
         let t = self.next_tick();
         if let Some(old) = self.map.insert(wid, (v, bytes, t)) {
             self.bytes -= old.1;
@@ -194,14 +186,34 @@ struct SendContent(Retained<SCShareableContent>);
 unsafe impl Send for SendContent {}
 unsafe impl Sync for SendContent {}
 
-type ContentWaiter = Box<dyn FnOnce(Option<(SendContent, Instant)>) + Send>;
+type ContentWaiter = Box<dyn FnOnce(Option<SendContent>) + Send>;
 
 #[derive(Default)]
 struct ContentState {
     content: Option<(SendContent, Instant)>,
     /// When the in-flight fetch started (None = no fetch in flight).
     fetching: Option<Instant>,
+    last_attempt: Option<Instant>,
     waiters: Vec<ContentWaiter>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FetchAction {
+    Join,
+    Throttled,
+    Start,
+}
+
+impl ContentState {
+    fn fetch_action(&self, now: Instant) -> FetchAction {
+        if self.fetching.is_some_and(|at| now.duration_since(at) < FETCH_STUCK_AFTER) {
+            FetchAction::Join
+        } else if self.last_attempt.is_some_and(|at| now.duration_since(at) < CONTENT_FETCH_INTERVAL) {
+            FetchAction::Throttled
+        } else {
+            FetchAction::Start
+        }
+    }
 }
 
 /// Capture priority; lower sorts first.
@@ -688,7 +700,6 @@ impl Thumbnailer {
         resolve_window(
             &self.shared,
             wid,
-            CONTENT_REFETCH_IF_OLDER,
             Box::new(move |win| {
                 let Some(win) = win else {
                     let _ = tx.send(None);
@@ -731,50 +742,29 @@ impl Thumbnailer {
     /// flight is discarded when it lands.
     pub fn retain_only(&self, live: &[u32]) {
         let live: HashSet<u32> = live.iter().copied().collect();
-        let now = Instant::now();
-        let mut gone: Vec<u32> = Vec::new();
+        let Ok(mut s) = self.shared.sched.lock() else { return };
         if let Ok(mut c) = self.shared.cache.lock() {
-            c.retain(|wid| {
-                let keep = live.contains(wid);
-                if !keep {
-                    gone.push(*wid);
-                }
-                keep
-            });
+            c.retain(|wid| live.contains(wid));
         }
-        if let Ok(mut s) = self.shared.sched.lock() {
-            let in_flight_gone: Vec<u32> = s.in_flight.keys().filter(|w| !live.contains(w)).copied().collect();
-            for wid in gone.into_iter().chain(in_flight_gone) {
-                s.evicted.insert(wid, now);
-            }
-            s.evicted.retain(|_, at| at.elapsed() < EVICTED_KEEP);
-            s.queue.retain(|j| live.contains(&j.wid));
-            s.failures.retain(|wid, _| live.contains(wid));
+        let now = Instant::now();
+        let in_flight_gone: Vec<u32> = s.in_flight.keys().filter(|w| !live.contains(w)).copied().collect();
+        for wid in in_flight_gone {
+            s.evicted.insert(wid, now);
         }
+        s.evicted.retain(|_, at| at.elapsed() < EVICTED_KEEP);
+        s.queue.retain(|j| live.contains(&j.wid));
+        s.failures.retain(|wid, _| live.contains(wid));
     }
 
     /// Drop the cached image for one window (and discard an in-flight capture of it).
     pub fn forget(&self, wid: u32) {
+        let Ok(mut s) = self.shared.sched.lock() else { return };
         if let Ok(mut c) = self.shared.cache.lock() {
             c.remove(&wid);
         }
-        if let Ok(mut s) = self.shared.sched.lock() {
-            s.evicted.insert(wid, Instant::now());
-            s.queue.retain(|j| j.wid != wid);
-            s.failures.remove(&wid);
-        }
-    }
-
-    /// Prefetch the ScreenCaptureKit shareable content so the next `capture` starts faster
-    /// (e.g. call when the switcher hotkey modifier goes down). No-op without permission.
-    /// Returns immediately; the permission check and the fetch run off the calling thread.
-    pub fn warm_up(&self) {
-        let shared = self.shared.clone();
-        bg_queue(DispatchQoS::UserInitiated).exec_async(move || {
-            if shared.allowed() {
-                with_content(&shared, CONTENT_MAX_AGE, Box::new(|_| {}));
-            }
-        });
+        s.evicted.insert(wid, Instant::now());
+        s.queue.retain(|j| j.wid != wid);
+        s.failures.remove(&wid);
     }
 }
 
@@ -791,7 +781,7 @@ fn enqueue_urgent(shared: &Arc<Shared>, jobs: Vec<Job>) {
     let mut batch: Vec<Job> = Vec::with_capacity(jobs.len());
     let mut seen = HashSet::new();
     for mut job in jobs {
-        if !seen.insert(job.wid) {
+        if !seen.insert(job.wid) || s.evicted.contains_key(&job.wid) {
             continue;
         }
         if let Some(f) = s.in_flight.get_mut(&job.wid) {
@@ -865,28 +855,18 @@ fn pump(shared: &Arc<Shared>) {
         };
         shared.counters.started.fetch_add(1, Ordering::Relaxed);
         trace(|| format!("start wid={wid} prio={prio:?} token={token}"));
-        let background = prio == Prio::Background;
-        let (max_age, refetch) = if background {
-            (CONTENT_MAX_AGE_BG, CONTENT_REFETCH_IF_OLDER_BG)
-        } else {
-            (CONTENT_MAX_AGE, CONTENT_REFETCH_IF_OLDER)
-        };
+        if !can_submit(shared, wid, token) {
+            finish(shared, wid, token, None);
+            return;
+        }
         let shared2 = shared.clone();
-        resolve_window_checked(
+        resolve_window(
             shared,
             wid,
-            max_age,
-            refetch,
-            background,
             Box::new(move |win| {
-                let Some(win) = win else {
+                let Some(win) = win.filter(|_| can_submit(&shared2, wid, token)) else {
                     return finish(&shared2, wid, token, None);
                 };
-                // The slot may have been reclaimed while the content fetch was pending: do not
-                // submit a capture outside the concurrency cap.
-                if !still_in_flight(&shared2, wid, token) {
-                    return;
-                }
                 let shared3 = shared2.clone();
                 sck_capture_raw(&win.0, max_w, max_h, Box::new(move |t| finish(&shared3, wid, token, t)));
             }),
@@ -894,8 +874,20 @@ fn pump(shared: &Arc<Shared>) {
     }
 }
 
-fn still_in_flight(shared: &Shared, wid: u32, token: u64) -> bool {
-    shared.sched.lock().is_ok_and(|s| s.in_flight.get(&wid).is_some_and(|f| f.token == token))
+// Recheck after the asynchronous content lookup: a reserved slot is not permission to
+// submit a screenshot once every requesting session has ended or the window was evicted.
+fn can_submit(shared: &Shared, wid: u32, token: u64) -> bool {
+    shared.sched.lock().is_ok_and(|s| {
+        s.in_flight.get(&wid).is_some_and(|f| {
+            f.token == token
+                && s.evicted.get(&wid).is_none_or(|at| *at < f.started)
+                && flight_wanted(f, shared.cancelled_below.load(Ordering::Relaxed))
+        })
+    })
+}
+
+fn flight_wanted(f: &Flight, below: u64) -> bool {
+    f.notify || f.reqs.iter().any(|r| r.generation >= below)
 }
 
 /// Free slots whose completion never arrived (counted as failures). Returns how many.
@@ -930,23 +922,28 @@ fn finish(shared: &Arc<Shared>, wid: u32, token: u64, thumb: Option<Thumb>) {
     // A fully transparent image (e.g. a window with no backing store) must not replace a
     // real thumbnail.
     let thumb = thumb.filter(|t| !is_blank(&t.image));
-    let (flight, evicted) = {
+    let (f, evicted) = {
         let Ok(mut s) = shared.sched.lock() else { return };
-        let flight = match s.in_flight.get(&wid) {
-            Some(f) if f.token == token => s.in_flight.remove(&wid),
-            _ => None,
-        };
-        let evicted = match (s.evicted.get(&wid), &flight) {
-            (Some(at), Some(f)) => *at >= f.started,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        if thumb.is_some() {
-            s.failures.remove(&wid);
-        } else if flight.is_some() {
-            record_failure(&mut s, wid);
+        if s.in_flight.get(&wid).is_none_or(|f| f.token != token) {
+            return;
         }
-        (flight, evicted)
+        let Some(f) = s.in_flight.remove(&wid) else { return };
+        let evicted = s.evicted.get(&wid).is_some_and(|at| *at >= f.started);
+        if !evicted {
+            if let Some(t) = &thumb {
+                s.failures.remove(&wid);
+                // Publish before releasing the scheduler lock so eviction cannot be overtaken
+                // by a completion that has already passed the token check.
+                if let Ok(mut c) = shared.cache.lock()
+                    && c.get(&wid).is_none_or(|old| old.at <= t.at)
+                {
+                    c.insert(wid, t.clone(), t.bytes());
+                }
+            } else if flight_wanted(&f, shared.cancelled_below.load(Ordering::Relaxed)) {
+                record_failure(&mut s, wid);
+            }
+        }
+        (f, evicted)
     };
     let counters = &shared.counters;
     if thumb.is_some() {
@@ -958,27 +955,19 @@ fn finish(shared: &Arc<Shared>, wid: u32, token: u64, thumb: Option<Thumb>) {
     if let Some(t) = thumb
         && !evicted
     {
-        if let Ok(mut c) = shared.cache.lock() {
-            // Never replace a newer image with an older one (late completion).
-            if c.get(&wid).is_none_or(|old| old.at <= t.at) {
-                c.insert(wid, t.clone(), t.bytes());
-            }
-        }
-        if let Some(f) = flight {
-            let on_update = if f.notify { shared.on_update.lock().ok().and_then(|u| u.clone()) } else { None };
-            if !f.reqs.is_empty() || on_update.is_some() {
-                DispatchQueue::main().exec_async(move || {
-                    if !f.reqs.is_empty() {
-                        let img = thumb_to_nsimage(&t);
-                        for r in &f.reqs {
-                            (r.on_image)(r.generation, wid, img.clone());
-                        }
+        let on_update = if f.notify { shared.on_update.lock().ok().and_then(|u| u.clone()) } else { None };
+        if !f.reqs.is_empty() || on_update.is_some() {
+            DispatchQueue::main().exec_async(move || {
+                if !f.reqs.is_empty() {
+                    let img = thumb_to_nsimage(&t);
+                    for r in &f.reqs {
+                        (r.on_image)(r.generation, wid, img.clone());
                     }
-                    if let Some(u) = on_update {
-                        u(wid);
-                    }
-                });
-            }
+                }
+                if let Some(u) = on_update {
+                    u(wid);
+                }
+            });
         }
     }
     let shared = shared.clone();
@@ -1015,135 +1004,94 @@ fn thumb_to_nsimage(t: &Thumb) -> Retained<NSImage> {
     NSImage::initWithCGImage_size(NSImage::alloc(), &t.image, NSSize::new(t.w_pt, t.h_pt))
 }
 
-/// Run `f` with shareable content no older than `max_age`, fetching (coalesced) if needed.
-/// `f` runs on the caller's thread when the cache is fresh, otherwise on an SCK queue.
-/// Callers must not be on the main thread (the fetch submission is an XPC call).
-fn with_content(shared: &Arc<Shared>, max_age: Duration, f: ContentWaiter) {
+/// Resolve one window against the coalesced on-screen snapshot. A missing window never
+/// triggers a second fetch (including off-Space, hidden and recently destroyed windows).
+fn resolve_window(shared: &Arc<Shared>, wid: u32, f: Box<dyn FnOnce(Option<SendWindow>) + Send>) {
+    with_content(shared, Box::new(move |content| f(content.and_then(|c| find_window(&c.0, wid)).map(SendWindow))));
+}
+
+fn with_content(shared: &Arc<Shared>, f: ContentWaiter) {
     check_thread(shared);
-    let start_fetch;
-    {
+    let (now, abandoned) = {
         let Ok(mut st) = shared.content.lock() else { return f(None) };
+        let now = Instant::now();
         if let Some((c, at)) = &st.content
-            && at.elapsed() <= max_age
+            && now.saturating_duration_since(*at) < CONTENT_MAX_AGE
         {
-            let v = (c.clone(), *at);
+            let c = c.clone();
             drop(st);
-            f(Some(v));
-            return;
+            return f(Some(c));
         }
-        st.waiters.push(f);
-        // Start a fetch unless one is in flight; a fetch whose completion never arrived
-        // within FETCH_STUCK_AFTER is treated as lost so callers are not queued forever.
-        start_fetch = st.fetching.is_none_or(|t| t.elapsed() > FETCH_STUCK_AFTER);
-        if start_fetch {
-            st.fetching = Some(Instant::now());
+        match st.fetch_action(now) {
+            FetchAction::Join => {
+                st.waiters.push(f);
+                return;
+            }
+            FetchAction::Throttled => {
+                drop(st);
+                return f(None);
+            }
+            FetchAction::Start => {
+                st.fetching = Some(now);
+                st.last_attempt = Some(now);
+                (now, std::mem::replace(&mut st.waiters, vec![f]))
+            }
         }
-    }
-    if !start_fetch {
-        return;
-    }
-    shared.counters.content_fetches.fetch_add(1, Ordering::Relaxed);
+    };
     let shared2 = shared.clone();
     let block = RcBlock::new(move |content: *mut SCShareableContent, _err: *mut NSError| {
         // The block parameter is borrowed: retain before it escapes.
         let content = unsafe { Retained::retain(content) }.map(SendContent);
         trace(|| format!("content fetched ok={}", content.is_some()));
-        let now = Instant::now();
         let waiters = match shared2.content.lock() {
-            Ok(mut st) => {
+            Ok(mut st) if st.fetching == Some(now) => {
                 st.fetching = None;
-                if let Some(c) = &content {
-                    st.content = Some((c.clone(), now));
-                }
+                st.content = content.clone().map(|c| (c, Instant::now()));
                 std::mem::take(&mut st.waiters)
             }
-            Err(_) => return,
+            _ => return, // A late completion must not resolve a newer fetch's waiters.
         };
         for w in waiters {
-            w(content.clone().map(|c| (c, now)));
+            w(content.clone());
         }
     });
+    shared.counters.content_fetches.fetch_add(1, Ordering::Relaxed);
     trace(|| "content fetch start".into());
     unsafe {
         if shared.own_process_only {
             SCShareableContent::getCurrentProcessShareableContentWithCompletionHandler(&block);
         } else {
-            // excludeDesktopWindows = true, onScreenWindowsOnly = false (include other spaces /
-            // minimized windows where SCK lists them).
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-                true, false, &block,
+                true, true, &block,
             );
         }
     }
+    for w in abandoned {
+        w(None);
+    }
+}
+
+/// Capture eligibility is separate from switcher membership: off-screen windows can still be
+/// switched to through CG/AX metadata.
+pub fn eligible_window(wid: u32, w: f64, h: f64, on_screen: bool) -> bool {
+    wid != 0 && on_screen && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
 }
 
 fn find_window(content: &SCShareableContent, wid: u32) -> Option<Retained<SCWindow>> {
     let windows = unsafe { content.windows() };
-    windows.iter().find(|w| unsafe { w.windowID() } == wid)
+    windows.iter().find(|w| unsafe {
+        if w.windowID() != wid || w.windowLayer() != 0 {
+            return false;
+        }
+        let size = w.frame().size;
+        eligible_window(wid, size.width, size.height, w.isOnScreen())
+    })
 }
 
 /// `SCWindow` from an immutable content snapshot, carried to another queue.
 struct SendWindow(Retained<SCWindow>);
 // SAFETY: SCWindow is an immutable value object from an SCShareableContent snapshot.
 unsafe impl Send for SendWindow {}
-
-/// Look `wid` up in (cached) shareable content, refetching once if it is missing from a
-/// snapshot older than `refetch_if_older`. `f` is always called exactly once (unless the
-/// content fetch itself is lost, which the scheduler's slot timeout covers).
-fn resolve_window(
-    shared: &Arc<Shared>,
-    wid: u32,
-    refetch_if_older: Duration,
-    f: Box<dyn FnOnce(Option<SendWindow>) + Send>,
-) {
-    resolve_window_checked(shared, wid, CONTENT_MAX_AGE, refetch_if_older, false, f);
-}
-
-/// `resolve_window` with content up to `max_age` old. With `check_size`, a window whose frame
-/// in the (older) content no longer matches its current CoreGraphics size also counts as
-/// missing, so reused content never captures at a stale aspect ratio.
-fn resolve_window_checked(
-    shared: &Arc<Shared>,
-    wid: u32,
-    max_age: Duration,
-    refetch_if_older: Duration,
-    check_size: bool,
-    f: Box<dyn FnOnce(Option<SendWindow>) + Send>,
-) {
-    let shared2 = shared.clone();
-    with_content(
-        shared,
-        max_age,
-        Box::new(move |content| {
-            let Some((content, fetched_at)) = content else {
-                return f(None);
-            };
-            let found = find_window(&content.0, wid);
-            let stale_frame = check_size
-                && fetched_at.elapsed() > refetch_if_older
-                && found.as_ref().is_some_and(|w| {
-                    let fr = unsafe { w.frame() };
-                    cg_window_size(wid).is_some_and(|(cw, ch)| {
-                        (cw - fr.size.width).abs() > SIZE_TOLERANCE || (ch - fr.size.height).abs() > SIZE_TOLERANCE
-                    })
-                });
-            if let Some(w) = found
-                && !stale_frame
-            {
-                return f(Some(SendWindow(w)));
-            }
-            if fetched_at.elapsed() <= refetch_if_older {
-                return f(None);
-            }
-            trace(|| format!("refetch content for wid={wid} (stale frame: {stale_frame})"));
-            with_content(
-                &shared2,
-                refetch_if_older,
-                Box::new(move |content| f(content.and_then(|(c, _)| find_window(&c.0, wid)).map(SendWindow))),
-            );
-        }),
-    );
-}
 
 /// Capture one window via SCScreenshotManager. `done` runs on an SCK queue (or synchronously
 /// when the window has no size).
@@ -1162,6 +1110,7 @@ fn sck_capture_raw(win: &SCWindow, max_w: f64, max_h: f64, done: Box<dyn FnOnce(
         config.setWidth(pw);
         config.setHeight(ph);
         config.setShowsCursor(false);
+        config.setCapturesAudio(false);
         config.setScalesToFit(true);
         config.setPreservesAspectRatio(true);
         config.setIgnoreShadowsSingleWindow(true);
@@ -1191,26 +1140,6 @@ fn sck_capture_raw(win: &SCWindow, max_w: f64, max_h: f64, done: Box<dyn FnOnce(
         trace(|| format!("submit {pw}x{ph}"));
         SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&block));
     }
-}
-
-/// Current size (points) of one window from CoreGraphics (`CGWindowListCreateDescriptionFromArray`,
-/// a WindowServer request; never called on the main thread). `None` when the window is gone.
-fn cg_window_size(wid: u32) -> Option<(f64, f64)> {
-    use objc2_core_foundation::{CFArray, CFDictionary, CFString, CFType};
-    let mut values = [wid as usize as *const c_void];
-    // SAFETY: the array holds a raw CGWindowID with NULL callbacks, as the API expects.
-    let input = unsafe { CFArray::new(None, values.as_mut_ptr(), 1, std::ptr::null()) }?;
-    let arr = unsafe { objc2_core_graphics::CGWindowListCreateDescriptionFromArray(Some(&input)) }?;
-    // SAFETY: the result is a CFArray of CFDictionary<CFString, CFType>.
-    let arr: CFRetained<CFArray<CFDictionary<CFString, CFType>>> = unsafe { CFRetained::cast_unchecked(arr) };
-    let d = arr.to_vec().into_iter().next()?;
-    // SAFETY: kCGWindowBounds is a valid static key; the value is a bounds dictionary.
-    let bd = unsafe { d.get_unchecked(objc2_core_graphics::kCGWindowBounds) }?.downcast_ref::<CFDictionary>()?;
-    let mut rect = CGRect::default();
-    if !unsafe { objc2_core_graphics::CGRectMakeWithDictionaryRepresentation(Some(bd), &mut rect) } {
-        return None;
-    }
-    Some((rect.size.width, rect.size.height))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1335,15 +1264,13 @@ mod tests {
         assert!(c.get(&3).is_some());
         c.insert(5, (), 100);
         assert!(!c.contains_key(&3));
-        // Replacing an entry accounts its new size; one larger than the budget stays on its own.
+        // Replacing an entry accounts its new size; oversized entries never enter the cache.
         c.insert(5, (), 50);
         assert_eq!(c.bytes, 250);
+        c.insert(5, (), 1000);
         c.insert(6, (), 1000);
-        assert_eq!(c.map.len(), 1);
-        assert_eq!(c.bytes, 1000);
-        // Removal and retain keep the count right.
-        c.insert(7, (), 10);
-        assert_eq!(c.map.len(), 1, "6 alone was over budget, so 7 evicts it");
+        assert_eq!(c.bytes, 250);
+        assert_eq!(c.map.len(), 3);
         c.insert(8, (), 10);
         c.retain(|w| *w == 8);
         c.remove(&9);
@@ -1405,6 +1332,76 @@ mod tests {
         );
         // 11 kept the background job's notify flag; 12 stayed in flight (not queued twice).
         assert!(s.queue[1].notify);
+    }
+
+    #[test]
+    fn closing_cancels_queued_jobs_and_slots_awaiting_content() {
+        let t = Thumbnailer::new();
+        let req = |generation| Arc::new(Request { generation, on_image: Arc::new(|_, _, _| {}) });
+        {
+            let mut s = t.shared.sched.lock().unwrap();
+            s.queue.push_back(Job {
+                wid: 1,
+                prio: Prio::Interactive,
+                max_w: 1.0,
+                max_h: 1.0,
+                reqs: vec![req(4)],
+                notify: false,
+            });
+            s.in_flight.insert(2, Flight { token: 9, started: Instant::now(), reqs: vec![req(4)], notify: false });
+        }
+        assert!(can_submit(&t.shared, 2, 9));
+        t.cancel_generation(4);
+        assert!(t.shared.sched.lock().unwrap().queue.is_empty());
+        assert!(!can_submit(&t.shared, 2, 9));
+        t.shared.sched.lock().unwrap().in_flight.get_mut(&2).unwrap().reqs.push(req(5));
+        assert!(can_submit(&t.shared, 2, 9));
+        t.forget(2);
+        assert!(!can_submit(&t.shared, 2, 9));
+    }
+
+    #[test]
+    fn fetch_join_throttle_and_stuck_recovery() {
+        let now = Instant::now();
+        let mut st = ContentState::default();
+        assert_eq!(st.fetch_action(now), FetchAction::Start);
+        st.fetching = Some(now);
+        st.last_attempt = Some(now);
+        assert_eq!(st.fetch_action(now + CONTENT_FETCH_INTERVAL), FetchAction::Join);
+        assert_eq!(st.fetch_action(now + FETCH_STUCK_AFTER), FetchAction::Start);
+        st.fetching = None; // A failed fetch does not let the next waiter immediately retry.
+        assert_eq!(st.fetch_action(now + Duration::from_millis(1)), FetchAction::Throttled);
+        assert_eq!(st.fetch_action(now + CONTENT_FETCH_INTERVAL), FetchAction::Start);
+    }
+
+    #[test]
+    fn capture_filter_rejects_offscreen_and_invalid_dimensions() {
+        assert!(eligible_window(10, 300.0, 200.0, true));
+        assert!(!eligible_window(0, 300.0, 200.0, true));
+        assert!(!eligible_window(10, 300.0, 200.0, false));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(!eligible_window(10, bad, 200.0, true));
+            assert!(!eligible_window(10, 300.0, bad, true));
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn cache_never_exceeds_its_budget(
+            ops in proptest::collection::vec((1u32..16, 0usize..201, 0u8..4), 0..160),
+        ) {
+            let mut c = Lru::with_budget(100);
+            for (wid, bytes, op) in ops {
+                match op {
+                    0 => c.remove(&wid),
+                    1 => { c.use_(&wid); }
+                    2 => c.retain(|w| *w != wid),
+                    _ => c.insert(wid, (), bytes),
+                }
+                proptest::prop_assert_eq!(c.bytes, c.map.values().map(|entry| entry.1).sum::<usize>());
+                proptest::prop_assert!(c.bytes <= 100);
+            }
+        }
     }
 
     #[test]
